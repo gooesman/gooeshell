@@ -86,6 +86,9 @@
     "win": {
       "target": "dir",
       "icon": "assets/icon.ico",
+      "extraFiles": [
+        { "from": "assets/Codex 本机新对话.url", "to": "Codex 本机新对话.url" }
+      ],
       "signExecutable": false
     },
     "mac": {

@@ -7,6 +7,7 @@ import {createServer} from 'node:net';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {McpBridge} from '../src/main/mcp-bridge';
+import {callBridge} from '../src/main/bridge-client';
 import {GOOESHELL_MCP_INSTRUCTIONS} from '../src/shared/mcp-instructions';
 
 test('show_in_app publishes a flat object and preserves per-kind validation through MCP',async t=>{
@@ -131,5 +132,26 @@ test('MCP client follows application restarts and explains unreachable bridge en
   await fs.writeFile(bridge.file,JSON.stringify({...current,port}));
   const failed=await client.callTool({name:'list_sessions',arguments:{}});
   assert.equal(failed.isError,true);assert.match(JSON.stringify(failed),/无法连接 GooeShell MCP 桥接/);
+  assert.match(JSON.stringify(failed),/连接被拒绝/);
   assert.match(JSON.stringify(failed),new RegExp(String(port)));assert.ok(!JSON.stringify(failed).includes(current.token));
+});
+
+test('MCP client explains connect timeouts and access errors without exposing transport details',async t=>{
+  const base=path.resolve('test-output');await fs.mkdir(base,{recursive:true});
+  const root=await fs.mkdtemp(path.join(base,'mcp-client-error-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const file=path.join(root,'mcp-bridge.json');
+  await fs.writeFile(file,JSON.stringify({enabled:true,port:12345,token:'a'.repeat(64)}));
+  for(const [code,reason] of [['UND_ERR_CONNECT_TIMEOUT','连接超时'],['ETIMEDOUT','连接超时'],['EACCES','访问被拒绝'],['EPERM','访问被拒绝']]){
+    const mock=t.mock.method(globalThis,'fetch',async()=>{
+      throw new TypeError('fetch failed',{cause:Object.assign(new Error('private transport details'),{code})});
+    });
+    await assert.rejects(callBridge(file,'list_sessions',{},new AbortController().signal),(error:Error)=>{
+      assert.ok(error.message.includes(reason));
+      assert.match(error.message,/本机.*对话/);
+      assert.doesNotMatch(error.message,/private transport details|a{64}/);
+      return true;
+    });
+    mock.mock.restore();
+  }
 });

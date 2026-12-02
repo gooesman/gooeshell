@@ -10,6 +10,12 @@ Codex 或其他 AI 客户端会单独启动一个 GooeShell MCP 进程。关闭 
 
 MCP 连接初始化时提供使用指引，工具各自也附带适用场景。指引建议 AI 直接用 `start_task` 启动需要观察的长任务，默认再用 `show_in_app` 展示输出；持续跟踪已有日志时也默认打开日志视图，用户要求不展示时除外。不同 AI 客户端和模型可能不使用初始化指引或不能严格遵循说明；在“设置 → AI 与 MCP”可点击“复制 AI 使用指引”，粘贴到对话或该客户端的个人指令中作为补充。指引不改变权限，也不能替代对实际任务状态的验证。
 
+## 旧对话能用，新对话连不上
+
+在运行 GooeShell 的 Windows 电脑上按 `Win + R`，输入 `codex://threads/new?mode=codex` 并回车。也可以双击 Windows 包内的 **Codex 本机新对话.url**（1.5.10 及更早的包请使用前一种方式）。这个入口明确选择 Codex。如果客户端未识别链接，请在桌面应用里切换到 **Codex**，选中本机项目，再新建对话。进入后发送“用 GooeShell 列出当前 SSH 会话”，返回列表或空列表都表示桥接已连通。[Codex 本机新对话入口说明](https://learn.chatgpt.com/docs/reference/commands#deep-links)
+
+能看见工具名称，只说明 Codex 能启动适配器。执行 `list_sessions` 才会连接正在运行的 GooeShell。Work 云端协调的对话即使能读取本机文件，也可能无法连接本机 MCP。若同一配置在本机新对话中成功，就可以在该对话中继续使用已有连接。[OpenAI 关于本机 MCP 可用范围的说明](https://learn.chatgpt.com/docs/extend/mcp)
+
 ## Windows 客户端读到旧端口
 
 如果 GooeShell 已运行，重启和重新复制配置后客户端仍报告同一个旧端口，先对照桌面文本编辑器与客户端读取的 `mcp-bridge.json`。只核对端口，不公开其中的访问令牌。

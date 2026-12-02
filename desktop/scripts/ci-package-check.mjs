@@ -60,6 +60,8 @@ async function windowsPackages() {
     env: { ...process.env, GOOESHELL_PACKAGE_EXECUTABLE: executable }, encoding: 'utf8', windowsHide: true, timeout: 15_000,
   }).trim();
   assert.equal(binaryVersion, version);
+  const codexShortcut = await fs.readFile(path.join(destination, 'Codex 本机新对话.url'), 'utf8');
+  assert.equal(codexShortcut.trim().replaceAll('\r\n', '\n'), '[InternetShortcut]\nURL=codex://threads/new?mode=codex');
   for (const resource of ['icon.ico', 'icon.png', 'README.md', 'VALIDATION.md', 'PERFORMANCE.md', 'LICENSE-gooeshell.txt']) {
     assert.ok((await fs.stat(path.join(destination, 'resources', resource))).size > 0, `Missing package resource ${resource}`);
   }
