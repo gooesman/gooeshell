@@ -148,7 +148,7 @@ test('MCP client explains connect timeouts and access errors without exposing tr
     });
     await assert.rejects(callBridge(file,'list_sessions',{},new AbortController().signal),(error:Error)=>{
       assert.ok(error.message.includes(reason));
-      assert.match(error.message,/本机.*对话/);
+      assert.match(error.message,/本机端口 12345/);
       assert.doesNotMatch(error.message,/private transport details|a{64}/);
       return true;
     });

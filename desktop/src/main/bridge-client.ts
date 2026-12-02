@@ -15,7 +15,7 @@ export async function callBridge(file:string,name:string,args:unknown,signal:Abo
       if(code==='ECONNREFUSED')reason='连接被拒绝';
       if(code==='ETIMEDOUT'||code==='UND_ERR_CONNECT_TIMEOUT')reason='连接超时';
       if(code==='EACCES'||code==='EPERM')reason='访问被拒绝';
-      throw new Error(`无法连接 GooeShell MCP 桥接（本机端口 ${descriptor.port}）：${reason}。请在 GooeShell 的“设置 → AI 与 MCP”确认桥接已开启。如果只有 Codex 新对话连不上，请在运行 GooeShell 的电脑上打开 Codex 本机新对话。`,{cause:error});
+      throw new Error(`无法连接 GooeShell MCP 桥接（本机端口 ${descriptor.port}）：${reason}。请在 GooeShell 的“设置 → AI 与 MCP”确认桥接已开启，并检查当前客户端能否访问这个端口。`,{cause:error});
     }
     throw error;
   });

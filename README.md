@@ -80,8 +80,6 @@ macOS 与 Linux 用户可下载历史版本。1.5.7 提供 macOS arm64/x64 的 Z
 
 在 **设置 → AI 与 MCP** 中启用桥接，复制对应客户端配置。GooeShell 保持运行即可，不必把服务器密码写进 AI 客户端配置。
 
-如果旧对话能调用 GooeShell，新对话却连不上，在 Windows 按 `Win + R`，输入 `codex://threads/new?mode=codex` 并回车。它会在这台电脑上打开 Codex 新对话，沿用已有的 MCP 配置。
-
 MCP 与随程序附带的 CLI 支持连接、短命令、后台任务、日志与文件传输。后台任务可在服务器的 `gooeshell-ai` tmux 会话中查看；普通命令不需要 tmux。详情见 [MCP 使用说明](docs/MCP.md) 和 [CLI 使用说明](docs/CLI.md)。
 
 ## 配置与功能边界

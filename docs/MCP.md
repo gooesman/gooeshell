@@ -12,9 +12,15 @@ MCP 连接初始化时提供使用指引，工具各自也附带适用场景。�
 
 ## 旧对话能用，新对话连不上
 
-在运行 GooeShell 的 Windows 电脑上按 `Win + R`，输入 `codex://threads/new?mode=codex` 并回车。也可以双击 Windows 包内的 **Codex 本机新对话.url**（1.5.10 及更早的包请使用前一种方式）。这个入口明确选择 Codex。如果客户端未识别链接，请在桌面应用里切换到 **Codex**，选中本机项目，再新建对话。进入后发送“用 GooeShell 列出当前 SSH 会话”，返回列表或空列表都表示桥接已连通。[Codex 本机新对话入口说明](https://learn.chatgpt.com/docs/reference/commands#deep-links)
+在出问题的对话里检查能否找到 GooeShell 的 `list_sessions` 工具。如果能找到，实际调用一次，返回会话列表或空列表都表示桥接可用。如果对话没有这个工具，先检查该对话使用的客户端是否已接入 GooeShell。在终端手动启动适配器只能验证这个程序可以运行。
 
-能看见工具名称，只说明 Codex 能启动适配器。执行 `list_sessions` 才会连接正在运行的 GooeShell。Work 云端协调的对话即使能读取本机文件，也可能无法连接本机 MCP。若同一配置在本机新对话中成功，就可以在该对话中继续使用已有连接。[OpenAI 关于本机 MCP 可用范围的说明](https://learn.chatgpt.com/docs/extend/mcp)
+本机 Codex 使用注册在该电脑上的 MCP。托管的 ChatGPT Work 对话通过工作空间安装的插件使用远程 MCP；能读取本机文件不保证该对话能够调用本机服务。[OpenAI 的 MCP 接入说明](https://learn.chatgpt.com/docs/extend/mcp)
+
+### 私有接入 ChatGPT Work
+
+OpenAI Secure MCP Tunnel 可以在运行 GooeShell 的电脑上启动已有的 stdio 适配器，经出站 HTTPS 将它接入获授权的工作空间。适配器的程序、脚本、桥接文件和 `ELECTRON_RUN_AS_NODE=1` 与本机 Codex 注册一致。若升级时安装路径改变，也要更新隧道使用的启动配置。
+
+在 OpenAI Platform 核对隧道关联的组织和工作空间。运行密钥需要 Tunnels Read 和 Use 权限，添加自定义 MCP 还取决于 ChatGPT 账户权限。个人使用时，先确认隧道的使用权限和插件的访问范围都只覆盖本人，再连接真实的 GooeShell。完成接入后，在原先失败的对话中直接调用 `list_sessions` 验证。[OpenAI 私有 MCP 接入流程](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
 ## Windows 客户端读到旧端口
 
