@@ -40,8 +40,10 @@ async function run(){
   const local=path.join(artifacts,'ai-upload.txt');await fs.writeFile(local,'AI transfer fixture');
   const transfer=await tool('transfer_file',{sessionId:session.id,direction:'upload',source:local,destinationDir:`/${name}`});
   assert.equal((await tool('show_in_app',{kind:'transfer',transferId:transfer.transferId})).requested,true);
-  await until(()=>evaluate(`Boolean(document.querySelector('[data-transfer-id="${transfer.transferId}"]'))`));
-  assert.equal(await evaluate(`!document.querySelector('#file-manager').hidden&&!document.querySelector('#transfer-queue-body').hidden`),true);
+  await until(()=>evaluate(`document.activeElement?.dataset.transferId === ${JSON.stringify(transfer.transferId)} && document.activeElement.getClientRects().length > 0`));
+  assert.equal(await evaluate(`Boolean(document.querySelector('[role="tab"][data-tab-kind="transfers"][aria-selected="true"]'))`),true);
+  assert.equal(await evaluate(`document.querySelector('#file-manager').getClientRects().length`),0);
+  assert.match(await evaluate("document.activeElement.querySelector('.transfer-path').textContent"),/Text fixture/);
   let progress;await until(async()=>{progress=await tool('read_transfer',{transferId:transfer.transferId});return ['completed','failed','cancelled'].includes(progress.state);});
   assert.equal(progress.state,'completed');assert.equal(await fs.readFile(path.join(dir,'ai-upload.txt'),'utf8'),'AI transfer fixture');
   report.success=true;

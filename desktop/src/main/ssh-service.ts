@@ -877,7 +877,11 @@ export class SshService {
     if(!source.terminalClient||!target.terminalClient||!source.fingerprint||!target.fingerprint)throw new Error('请先完成两台服务器的连接与指纹确认');
     if([...this.jobs.values()].filter(job=>job.info.direction==='server').length>=100)throw new Error('服务器传输队列已满，请等待现有任务完成');
     const endpoint=(session:Session)=>({client:session.terminalClient!,host:session.profile.host.replace(/^\[|\]$/g,''),port:session.profile.port,username:session.profile.username,fingerprint:session.fingerprint!});
-    const info:TransferInfo={id:randomUUID(),sessionId:source.id,targetSessionId:target.id,direction:'server',name:path.posix.basename(request.source),source:request.source,destination:request.destinationDir,total:0,done:0,state:'queued'};
+    const info: TransferInfo = {
+      id: randomUUID(), sessionId: source.id, targetSessionId: target.id, direction: 'server',
+      sourceName: source.profile.name, destinationName: target.profile.name, name: path.posix.basename(request.source),
+      source: request.source, destination: request.destinationDir, destinationDir: request.destinationDir, total: 0, done: 0, state: 'queued',
+    };
     const job:TransferJob={info,abort:new AbortController()};this.jobs.set(info.id,job);
     let last=0;const emit=(force=false)=>{const now=performance.now();if(force||now-last>100){last=now;this.transferEvent(info);}};
     emit(true);
@@ -893,7 +897,13 @@ export class SshService {
     if (request.mode !== undefined && request.mode !== 'direct' && request.mode !== 'archive') throw new Error('无效的传输方式');
     validPath(request.source); validPath(request.destinationDir);
     request = { ...request, mode: request.mode ?? 'direct' };
-    const info: TransferInfo = { id: randomUUID(), sessionId: session.id, direction: request.direction, mode: request.mode, name: request.direction === 'upload' ? path.basename(request.source) : path.posix.basename(request.source), source: request.source, destination: request.destinationDir, total: 0, done: 0, state: 'queued' };
+    const upload = request.direction === 'upload';
+    const info: TransferInfo = {
+      id: randomUUID(), sessionId: session.id, direction: request.direction, mode: request.mode,
+      sourceName: upload ? '本地' : session.profile.name, destinationName: upload ? session.profile.name : '本地',
+      name: upload ? path.basename(request.source) : path.posix.basename(request.source),
+      source: request.source, destination: request.destinationDir, destinationDir: request.destinationDir, total: 0, done: 0, state: 'queued',
+    };
     const job: TransferJob = { info, abort: new AbortController() };
     this.jobs.set(info.id, job);
     let last = 0;
@@ -940,7 +950,7 @@ export class SshService {
   }
 
   bridgeExec(request:BridgeCommand&{requestId:string;password?:string}){
-    return this.bridgeOperation(request,(client,encoding,signal)=>executeBridgeCommand(client,request,encoding,signal,request.password,text=>this.emit({type:'aiOutput',id:request.requestId,text})));
+    return this.bridgeOperation(request,(client,encoding,signal)=>executeBridgeCommand(client,request,encoding,signal,request.password));
   }
   bridgeStartTask(request:BridgeTaskStart&{requestId:string;password?:string}){
     return this.bridgeOperation(request,(client,encoding,signal)=>startBridgeTask(client,request,encoding,signal,request.password));

@@ -96,7 +96,11 @@ async function run(){
   if(image)await fs.writeFile(path.join(artifacts,'settings.png'),image.toPNG());
   await evaluate(`[...document.querySelectorAll('.settings-dialog .modal-footer button')].find(button=>button.textContent==='关闭').click()`);
   report.checks.settingsAndConfig=true;
-  await evaluate(`window.gooeshell.onEvent(event=>{if(event.type==='hostKey')window.gooeshell.confirmHostKey(event.requestId,'save');});true`);
+  await evaluate(`window.aiPanelEvents=[];
+    window.gooeshell.onEvent(event=>{
+      if(event.type==='hostKey')window.gooeshell.confirmHostKey(event.requestId,'save');
+      if(['aiActivity','aiOutput','aiShow'].includes(event.type))window.aiPanelEvents.push(event.type);
+    });true`);
   const identity=await call('saveLoginIdentity',{name:'Fixture identity',username:'fixture-user',password:'fixture-secret',remember:'session'});
   const profile={id:'mcp-fixture',name:'MCP fixture',host:'127.0.0.1',port:server.address().port,username:'ignored',auth:'password',loginIdentityId:identity.id,rememberHost:true,encoding:'utf8'};
   await call('saveConnection',{profile,favorite:true,credentials:{remember:'session',sudoUsesLogin:true}});
@@ -140,17 +144,13 @@ async function run(){
   report.checks.descriptorRecovery=true;
   const result=await tool('run_command',{sessionId:reused.id,command:"printf 'MCP_中文\\n'; printf 'stderr\\n' >&2; exit 7"});
   assert.equal(result.stdout,'MCP_中文\n');assert.equal(result.stderr,'stderr\n');assert.equal(result.exitCode,7);assert.equal(foreground,'');assert.equal(authentications,1);
-  phase='AI activity and live output';
-  assert.equal((await tool('show_in_app',{kind:'activity'})).requested,true);
-  await until(()=>evaluate(`document.querySelector('.ai-activity')?.innerText.includes('MCP_中文')`),'command in activity');
-  const streaming=tool('run_command',{sessionId:reused.id,command:'AI_STREAM_TEST'});
-  await until(()=>evaluate(`document.querySelector('.ai-activity')?.innerText.includes('AI_STREAM_FIRST')`),'streaming output');
-  assert.equal((await streaming).stdout,'AI_STREAM_FIRST_END');
-  assert.equal((await tool('show_in_app',{kind:'log',sessionId:reused.id,path:'/tmp/fixture.log'})).requested,true);
-  await until(()=>evaluate(`document.querySelector('.ai-watch')?.innerText.includes('/tmp/fixture.log')`),'requested log view');
-  await evaluate(`document.querySelector('[aria-label="收起 AI 活动"]').click()`);
-  assert.equal(foreground,'','AI activity must not type into the user terminal');
-  report.checks.aiActivity=true;
+  phase='command output is returned directly without opening an AI activity panel';
+  const streaming=await tool('run_command',{sessionId:reused.id,command:'AI_STREAM_TEST'});
+  assert.equal(streaming.stdout,'AI_STREAM_FIRST_END');assert.equal(streaming.exitCode,0);
+  assert.equal(await evaluate(`document.querySelector('.ai-activity, .ai-watch, .titlebar [aria-label*="AI 活动"]')===null`),true);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.titlebar button')].some(button=>button.textContent.trim()==='AI')`),false);
+  assert.equal(await evaluate(`typeof window.gooeshell.readAiView`),'undefined');
+  assert.equal(foreground,'','MCP commands must not type into the user terminal');
   report.checks.identityAndTransportReuse=true;report.checks.foregroundPreserved=true;
   phase='managed sudo password';
   await tool('run_command',{sessionId:reused.id,command:'printf SUDO_OK',sudo:true});assert.equal(lastInput,'fixture-secret\n');
@@ -163,6 +163,16 @@ async function run(){
     await tool('run_command',{sessionId:reused.id,command:`touch '${linuxRoot}/cached'`});
     const cached=await tool('run_command',{sessionId:reused.id,command:'cat',sudo:true});assert.equal(cached.stdout,'','cached sudo must not expose an unread password to the command');
     report.checks.realShellCwdAndCachedSudo=true;
+    phase='read appended log data directly with the MCP cursor';
+    const logRequest={sessionId:reused.id,path:linuxRoot+'/follow.log'};
+    await tool('run_command',{sessionId:reused.id,command:`printf 'first log\\n中文 log\\n' > '${logRequest.path}'`});
+    const log=await tool('read_log',{...logRequest,maxBytes:6});assert.equal(log.output,'first ');
+    const logRest=await tool('read_log',{...logRequest,offset:log.nextOffset,cursor:log.cursor});
+    assert.equal(logRest.output,'log\n中文 log\n');assert.equal(logRest.reset,false);
+    await tool('run_command',{sessionId:reused.id,command:`echo NEW_LOG_LINE >> '${logRequest.path}'`});
+    const appended=await tool('read_log',{...logRequest,offset:logRest.nextOffset,cursor:logRest.cursor});
+    assert.equal(appended.output,'NEW_LOG_LINE\n');assert.equal(appended.reset,false);
+    report.checks.incrementalLog=true;
   }
   if(realShell){
     phase='fallback without tmux';forceFallback=true;
@@ -172,10 +182,11 @@ async function run(){
     assert.equal(ok.backend,'process');assert.equal(ok.exitCode,0);assert.match(ok.output,/FALLBACK_中文/);assert.match(ok.logPath,/\.gooeshell\/tasks\//);
     const failed=await finished(await tool('start_task',{sessionId:reused.id,command:"printf 'FALLBACK_ERROR\\n' >&2; exit 7"}));assert.equal(failed.exitCode,7);assert.match(failed.output,/FALLBACK_ERROR/);
     const running=await tool('start_task',{sessionId:reused.id,command:"printf 'FALLBACK_LIVE\\n'; /bin/sleep 30"});assert.equal(running.backend,'process');
-    await tool('show_in_app',{kind:'task',sessionId:reused.id,taskId:running.taskId});
-    await until(()=>evaluate(`document.querySelector('.ai-watch')?.innerText.includes('FALLBACK_LIVE')`),'fallback output in AI view');
+    await until(async()=>{
+      const live=await tool('read_task',{sessionId:reused.id,taskId:running.taskId});
+      return live.state==='running'&&live.output?.includes('FALLBACK_LIVE');
+    },'live fallback task output');
     const stopped=await tool('stop_task',{sessionId:reused.id,taskId:running.taskId});assert.equal(stopped.state,'exited');assert.equal(stopped.exitCode,143);
-    await evaluate(`document.querySelector('[aria-label="收起 AI 活动"]').click()`);
     const privileged=await finished(await tool('start_task',{sessionId:reused.id,command:'printf FALLBACK_SUDO_OK',sudo:true}));assert.equal(privileged.exitCode,0);assert.match(privileged.output,/FALLBACK_SUDO_OK/);
     const elevated=await tool('start_task',{sessionId:reused.id,command:'/bin/sleep 30',sudo:true});const elevatedStop=await tool('stop_task',{sessionId:reused.id,taskId:elevated.taskId});assert.equal(elevatedStop.exitCode,143);
     await call('saveCredentials',{profile,credentials:{remember:'session',sudoUsesLogin:false,sudoPassword:'fixture-wrong-secret'}});
@@ -207,18 +218,12 @@ async function run(){
     const parallel=await Promise.all([0,7].map(code=>tool('start_task',{sessionId:reused.id,command:`printf PARALLEL_${code}; exit ${code}`})));
     assert.notEqual(parallel[0].paneId,parallel[1].paneId);assert.deepEqual((await Promise.all(parallel.map(finished))).map(task=>task.exitCode),[0,7]);
     const running=await tool('start_task',{sessionId:reused.id,command:'sleep 30'});assert.equal(running.state,'running');assert.equal(running.exitCode,null);
-    await tool('show_in_app',{kind:'task',sessionId:reused.id,taskId:running.taskId});
-    await until(()=>evaluate(`document.querySelector('.ai-watch')?.innerText.includes('运行中')`),'live task view');
+    const runningStatus=await tool('read_task',{sessionId:reused.id,taskId:running.taskId});
+    assert.equal(runningStatus.state,'running');assert.equal(runningStatus.exitCode,null);
     const signaled=await tool('stop_task',{sessionId:reused.id,taskId:running.taskId});assert.equal(signaled.state,'exited');assert.equal(signaled.exitCode,143,'terminated task preserves the shell status instead of inventing success');
-    await until(()=>evaluate(`document.querySelector('.ai-watch')?.innerText.includes('退出码 143')`),'task exit in view');
-    await tool('run_command',{sessionId:reused.id,command:`printf 'first log\\n中文 log\\n' > '${linuxRoot}/follow.log'`});
-    const log=await tool('read_log',{sessionId:reused.id,path:linuxRoot+'/follow.log',maxBytes:6});assert.equal(log.output,'first ');
-    const logRest=await tool('read_log',{sessionId:reused.id,path:linuxRoot+'/follow.log',offset:log.nextOffset,cursor:log.cursor});assert.match(logRest.output,/中文 log/);assert.equal(logRest.reset,false);
-    await tool('show_in_app',{kind:'log',sessionId:reused.id,path:linuxRoot+'/follow.log'});
-    await until(()=>evaluate(`document.querySelector('.ai-watch')?.innerText.includes('中文 log')`),'live log first chunk');
-    await tool('run_command',{sessionId:reused.id,command:`echo NEW_LOG_LINE >> '${linuxRoot}/follow.log'`});
-    await until(()=>evaluate(`document.querySelector('.ai-watch')?.innerText.includes('NEW_LOG_LINE')`),'live log update');
-    await evaluate(`document.querySelector('[aria-label="收起 AI 活动"]').click()`);report.checks.liveTaskAndLog=true;
+    const afterStop=await tool('read_task',{sessionId:reused.id,taskId:running.taskId});
+    assert.equal(afterStop.state,'exited');assert.equal(afterStop.exitCode,143);
+    report.checks.liveTask=true;
     await tool('run_command',{sessionId:reused.id,command:`rm -f '${linuxRoot}/cached'`});
     const privileged=await finished(await tool('start_task',{sessionId:reused.id,command:'printf PRIVATE_PIPE_SUDO_OK',sudo:true}));assert.equal(privileged.exitCode,0);assert.match(privileged.output,/PRIVATE_PIPE_SUDO_OK/);
     await tool('run_command',{sessionId:reused.id,command:`touch '${linuxRoot}/cached'`});
@@ -240,6 +245,8 @@ async function run(){
     report.checks.managedTaskExitStates=true;report.checks.privateTmuxSudo=true;
     survivor=await tool('start_task',{sessionId:reused.id,command:'sleep 3; printf SURVIVES_SSH_DISCONNECT'});
   }
+  assert.deepEqual(await evaluate('window.aiPanelEvents'),[],'commands, tasks and logs stay on the MCP channel');
+  report.checks.noActivityPanel=true;
   phase='disable keeps foreground connection';
   await call('setMcpEnabled',false);assert.equal((await client.callTool({name:'list_sessions',arguments:{}})).isError,true);
   await evaluate(`window.gooeshell.terminalInput(${JSON.stringify(foregroundSession.id)},'USER_STILL_CONNECTED');true`);await until(()=>foreground.includes('USER_STILL_CONNECTED'),'user terminal');

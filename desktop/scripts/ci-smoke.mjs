@@ -167,6 +167,21 @@ try {
     })()`, returnByValue:true,awaitPromise:true,
   });
   assert.equal(quickConnection.exceptionDetails,undefined,'Packaged quick connection interface failed');
+  phase('open and close the independent transfer tab');
+  const transfers = await call('Runtime.evaluate', {
+    expression: `(async()=>{
+      const button = document.querySelector('.titlebar [aria-label="传输管理"]');
+      if (!button || document.querySelector('.titlebar [aria-label*="AI"], #file-manager .transfer-area')) return false;
+      button.click(); button.click();
+      await new Promise(resolve=>setTimeout(resolve,100));
+      const page = document.querySelector('#transfer-workspace');
+      if (!page?.getClientRects().length || document.querySelectorAll('[data-tab-kind="transfers"]').length !== 1) return false;
+      document.querySelector('[aria-label="关闭传输管理"]').click();
+      await new Promise(resolve=>setTimeout(resolve,100));
+      return !page.isConnected && !!document.querySelector('.connection-home')?.getClientRects().length;
+    })()`, returnByValue:true, awaitPromise:true,
+  });
+  assert.equal(transfers.result.value,true,'Packaged transfer tab must open independently and return to the workspace');
   phase('exercise packaged MCP adapter');
   const mcpInitial=await call('Runtime.evaluate',{expression:'window.gooeshell.mcpStatus()',returnByValue:true,awaitPromise:true});
   assert.equal(mcpInitial.result.value.enabled,false);
@@ -175,10 +190,15 @@ try {
   const mcpTransport=new StdioClientTransport({...mcpEnabled.result.value.config,stderr:'pipe'});let mcpErrors='';
   mcpTransport.stderr.on('data',bytes=>mcpErrors+=bytes.toString());
   mcpClient=new McpClient({name:'gooeshell-package-check',version:'1.0.0'});await mcpClient.connect(mcpTransport);
-  assert.match(mcpClient.getInstructions()||'',/start_task[\s\S]*show_in_app/,'Packaged MCP must send AI task and viewing instructions');
+  assert.equal(mcpClient.getServerVersion()?.version,version);
+  const instructions=mcpClient.getInstructions()||'';
+  assert.match(instructions,/start_task[\s\S]*read_task[\s\S]*read_log[\s\S]*show_in_app（kind=transfer/,'Packaged MCP must explain task, log and transfer tools');
+  assert.doesNotMatch(instructions,/kind=(activity|task|log)/,'Packaged MCP must not direct clients to the removed activity panel');
   assert.deepEqual((await mcpClient.listTools()).tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','read_transfer','stop_transfer','show_in_app']);
   const mcpConnections=await mcpClient.callTool({name:'list_connections',arguments:{}});
   assert.equal(mcpConnections.isError,undefined);assert.deepEqual(JSON.parse(mcpConnections.content[0].text),[]);
+  const sessions=await mcpClient.callTool({name:'list_sessions',arguments:{}});
+  assert.equal(sessions.isError,undefined);assert.deepEqual(JSON.parse(sessions.content[0].text),[]);
   const descriptorFile=mcpEnabled.result.value.config.args[1];
   phase('exercise packaged CLI and remote helper');
   const cliScript=mcpEnabled.result.value.config.args[0].replace(/mcp-stdio\.js$/,'cli.js');

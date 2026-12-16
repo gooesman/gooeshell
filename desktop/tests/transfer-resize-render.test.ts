@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
 
-test('transfer queue resizes with pointer and retains height when collapsed', { skip: process.env.GOOESHELL_TRANSFER_RESIZE_TEST !== '1' && 'Set GOOESHELL_TRANSFER_RESIZE_TEST=1 with Electron and a display', timeout: 45_000 }, async t => {
+test('transfer tab preserves file selection and the independently resized file manager', { skip: process.env.GOOESHELL_TRANSFER_RESIZE_TEST !== '1' && 'Set GOOESHELL_TRANSFER_RESIZE_TEST=1 with Electron and a display', timeout: 45_000 }, async t => {
   const root = process.cwd(), artifactsRoot = path.resolve('../.build'); await fs.mkdir(artifactsRoot, {recursive:true});
   const artifacts = await fs.mkdtemp(path.join(artifactsRoot, 'transfer-resize-')), report = path.join(artifacts, 'result.json');
   const vite = await createServer({configFile:false,root,cacheDir:path.join(artifacts,'vite-cache'),plugins:[react()],server:{host:'127.0.0.1',port:0,hmr:false}});
@@ -20,5 +20,5 @@ test('transfer queue resizes with pointer and retains height when collapsed', { 
   const exit=await new Promise<number|null>((resolve,reject)=>{child.once('close',resolve);child.once('error',reject);}); clearTimeout(timeout);
   const result=JSON.parse(await fs.readFile(report,'utf8').catch(()=>{throw new Error('No resize report: '+stderr);}));
   t.diagnostic(`resize artifacts: ${artifacts}`); assert.equal(exit,0,JSON.stringify(result)); assert.equal(result.success,true,JSON.stringify(result));
-  for(const name of ['pointer','keyboard','collapse','bounds'])assert.equal(result.checks[name],true,name);
+  for(const name of ['pointer','independentTab','keyboard','restoreFiles','bounds','navigation','dialogFocus'])assert.equal(result.checks[name],true,name);
 });

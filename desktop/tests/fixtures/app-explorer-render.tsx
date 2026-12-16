@@ -18,6 +18,7 @@ const volumes = new Map<string, Map<string, FileEntry>>();
 let connectionIndex = 0;
 const parents = (value: string) => value.replace(/[\\/][^\\/]+$/, '') || '/';
 const rootFor = (sessionId: string) => sessionId.includes('fixture-b') ? '/home/b' : '/home/a';
+const profileName = (id: string) => profiles.find(profile => id.includes(profile.id))?.name;
 function volume(sessionId: string, side = 'remote') {
   const key = side === 'local' ? 'local' : sessionId;
   let entries = volumes.get(key);
@@ -98,12 +99,15 @@ api.externalEditAction = async request => {
 api.transfer = async request => {
   calls.push({ method: 'transfer', request: { ...request } });
   const name = request.source.split(/[\\/]/).at(-1)!, separator = request.direction === 'upload' ? '/' : '\\';
-  const transfer: TransferInfo = { id: `fixture-transfer-${control.transfers.length + 1}`, sessionId: request.sessionId, direction: request.direction, mode: request.mode, source: request.source, destination: request.destinationDir + separator + name, name, state: 'queued', done: 0, total: 0 };
+  const transfer: TransferInfo = { id: `fixture-transfer-${control.transfers.length + 1}`, sessionId: request.sessionId, direction: request.direction, mode: request.mode, source: request.source,
+    sourceName: request.direction === 'upload' ? '本地' : profileName(request.sessionId),
+    destinationName: request.direction === 'download' ? '本地' : profileName(request.sessionId), destinationDir: request.destinationDir, destination: request.destinationDir + separator + name, name, state: 'queued', done: 0, total: 0 };
   control.transfers.push(transfer); control.emit({ type: 'transfer', transfer: { ...transfer } }); return transfer.id;
 };
 api.serverTransfer = async request => {
   calls.push({method:'serverTransfer',request:{...request}});
-  const transfer:TransferInfo={id:`fixture-server-transfer-${control.transfers.length+1}`,sessionId:request.sessionId,targetSessionId:request.targetSessionId,direction:'server',source:request.source,destination:request.destinationDir+'/'+request.source.split('/').at(-1),name:request.source.split('/').at(-1)!,state:'queued',done:0,total:0};
+  const transfer:TransferInfo={id:`fixture-server-transfer-${control.transfers.length+1}`,sessionId:request.sessionId,targetSessionId:request.targetSessionId,direction:'server',source:request.source,
+    sourceName:profileName(request.sessionId),destinationName:profileName(request.targetSessionId),destinationDir:request.destinationDir,destination:request.destinationDir+'/'+request.source.split('/').at(-1),name:request.source.split('/').at(-1)!,state:'queued',done:0,total:0};
   control.transfers.push(transfer);control.emit({type:'transfer',transfer:{...transfer}});return transfer.id;
 };
 api.cancelTransfer = async id => {

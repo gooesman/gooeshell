@@ -29,11 +29,11 @@ export const mcpTools = {
     schema:z.strictObject({connectionId:z.string().min(1).max(255),hostKeyPolicy:z.enum(['once','save']).default('once')}), readOnly:false,
   },
   run_command: {
-    description:'Run a short command on an independent SSH channel with a fresh /bin/sh; use cwd for its working directory. sudo=true uses GooeShell credentials privately. Returns command stdout, stderr and exit status. For long-running tasks or when the user wants to watch progress, use start_task on the actual foreground command, then show_in_app(kind=task); do not hide it behind nohup or &. A successful launcher or status probe is not proof that the underlying task finished. Never type credentials into terminal panes.',
+    description:'Run a short command in a fresh /bin/sh on an independent SSH channel. Use cwd for the working directory and sudo=true for GooeShell-managed credentials. Returns stdout, stderr, exit status and a truncation flag. For longer work use start_task and check progress with read_task. Never type credentials into terminal panes.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),command:z.string().min(1).max(65536),cwd:z.string().max(2048).startsWith('/').optional(),sudo:z.boolean().default(false),timeoutMs:z.number().int().min(100).max(60000).default(30000)}), readOnly:false,
   },
   start_task: {
-    description:'Start the actual long-running non-interactive command as a managed task, using tmux if present or a detached supervised process otherwise. Python 3 is required; nothing is installed automatically. Do not wrap the target in nohup, &, or self-daemonization. By default call show_in_app(kind=task, sessionId, taskId) so the user can watch, unless asked not to. sudo=true supplies GooeShell credentials privately. Closing MCP or SSH does not stop an already launched task. If startup is uncertain, inspect the taskId in the error with read_task before retrying.',
+    description:'Start a managed non-interactive task using tmux when available or a supervised process otherwise. Requires Python 3. Run the actual command in the foreground without nohup, & or self-daemonization. sudo=true uses GooeShell-managed credentials. Tasks survive MCP or SSH disconnects. Use read_task with sessionId and taskId to check output and completion. If startup is uncertain, check the taskId in the error before retrying.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),command:z.string().min(1).max(65536),cwd:z.string().max(2048).startsWith('/').optional(),sudo:z.boolean().default(false)}),readOnly:false,
   },
   read_task: {
@@ -45,7 +45,7 @@ export const mcpTools = {
     schema:z.strictObject({sessionId:z.string().min(1).max(255),taskId:z.string().uuid()}),readOnly:false,
   },
   read_log: {
-    description:'Read a bounded UTF-8 log chunk from an absolute regular file path. When continuously monitoring a log, by default use show_in_app(kind=log, sessionId, path) so the user can watch unless they ask not to; the open view refreshes about every 2 seconds. Continue reading with nextOffset and cursor; rotated/truncated files reset to offset 0 and report reset=true. This reads a file, not tmux scrollback. Poll no faster than once per second. Does not use sudo.',
+    description:'Read a bounded UTF-8 log chunk from an absolute regular file path without sudo. Pass nextOffset as offset and reuse cursor on the next read. A rotated or truncated file restarts at offset 0 with reset=true. Poll no faster than once per second.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),path:z.string().min(1).max(2048).startsWith('/'),offset:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0),cursor:z.string().max(128).optional(),maxBytes:z.number().int().min(1).max(16384).default(16384)}),readOnly:true,
   },
   read_remote_text: {
@@ -77,15 +77,10 @@ export const mcpTools = {
     schema:z.strictObject({transferId:z.string().uuid()}),readOnly:false,
   },
   show_in_app: {
-    description:'When the user wants to watch, request GooeShell to show AI activity, a managed task, an existing remote log or a transfer. After start_task use kind=task with sessionId and taskId; for an existing log use kind=log with sessionId and an absolute path; for transfers use kind=transfer with transferId. Task and log views refresh about every 2 seconds only while open. requested=true means the request was sent, not that the user saw it or that the task succeeded. Never type into or alter the user terminal.',
-    schema:z.strictObject({kind:z.enum(['activity','task','log','transfer']),sessionId:z.string().min(1).max(255).optional(),taskId:z.string().uuid().optional(),path:z.string().min(1).max(2048).startsWith('/').optional(),transferId:z.string().uuid().optional()}).superRefine((value,context)=>{
-      const required={activity:[],task:['sessionId','taskId'],log:['sessionId','path'],transfer:['transferId']} as const;
-      const fields=['sessionId','taskId','path','transferId'] as const;
-      for(const field of fields){
-        const expected=(required[value.kind] as readonly string[]).includes(field);
-        if(expected&&value[field]===undefined)context.addIssue({code:'custom',path:[field],message:`${value.kind} 需要 ${field}`});
-        if(!expected&&value[field]!==undefined)context.addIssue({code:'custom',path:[field],message:`${value.kind} 不接受 ${field}`});
-      }
+    description:'When the user wants to see a file transfer, open the GooeShell transfer tab and focus the transferId. Use kind=transfer. requested=true only acknowledges the display request. Check read_transfer for the actual result.',
+    schema:z.strictObject({
+      kind:z.enum(['transfer'],{error:'show_in_app 仅支持 kind=transfer。AI 活动面板已移除，请通过 run_command 的返回值查看命令结果，用 read_task 查看后台任务，用 read_log 读取日志。'}),
+      transferId:z.string().uuid(),
     }),readOnly:false,
   },
 };

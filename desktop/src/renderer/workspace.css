@@ -1,6 +1,5 @@
 .files-toggle.icon-only { width: 32px; padding: 0; justify-content: center; position: relative; }
 .files-toggle.icon-only .files-toggle-label { display: none; }
-.files-toggle.icon-only .files-transfer-count { position: absolute; top: -4px; right: -5px; height: 14px; min-width: 14px; font-size: 9px; padding: 0 3px; }
 .connection-home { height: 100%; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 30px; padding: 30px 24px; }
 .connection-home > * { flex-shrink: 0; }
 .home-intro { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
@@ -44,7 +43,6 @@
 @media (max-width: 1150px) {
   .files-toggle .files-toggle-label { display: none; }
   .files-toggle { width: 32px; padding: 0; justify-content: center; position: relative; }
-  .files-toggle .files-transfer-count { position: absolute; top: -4px; right: -5px; height: 14px; min-width: 14px; font-size: 9px; padding: 0 3px; }
 }
 @media (max-height: 750px) {
   .connection-home { gap: 22px; padding: 24px; }

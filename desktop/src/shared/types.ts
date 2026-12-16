@@ -1,6 +1,6 @@
 import type {BackupCatalog,BackupSelection} from './backup';
 import type {FontFamilyInfo} from './font-types';
-import type {McpStatus,AiView,AiActivity,BridgeTaskResult} from './mcp';
+import type {McpStatus} from './mcp';
 import type {UpdateRelease} from './update';
 export type ConnectionIcon = 'server' | 'cloud' | 'database' | 'router' | 'code' | 'folder';
 export interface ConnectionGroup { id: string; name: string; icon: ConnectionIcon; order: number; }
@@ -80,6 +80,7 @@ export interface ServerTransferRequest {
 export interface TransferInfo {
   id: string; sessionId: string; direction: 'upload' | 'download' | 'server'; name: string;
   targetSessionId?: string; route?: 'push' | 'pull';
+  sourceName?: string; destinationName?: string; destinationDir?: string;
   source: string; destination: string; total: number; done: number;
   bytesPerSecond?: number;
   verification?: { done: number; total: number; method: 'sha256' | 'readback'; stage: 'resume' | 'final' };
@@ -114,9 +115,7 @@ export interface SendCommandRequest { sessionId: string; commandId: string; mode
 export type HostKeyDecision = 'once' | 'save' | 'reject';
 export type AppEvent =
   | { type: 'connectionsChanged' }
-  | { type: 'aiActivity'; activity: AiActivity }
-  | { type: 'aiOutput'; id: string; text: string }
-  | { type: 'aiShow'; view: AiView }
+  | { type: 'aiShow'; view: { kind: 'transfer'; transferId: string }; transfer: TransferInfo }
   | { type: 'terminal'; sessionId: string; data: string; bytes: number }
   | { type: 'sessionClosed'; sessionId: string; message: string }
   | { type: 'hostKey'; requestId: string; host: string; port: number; fingerprint: string; previousFingerprint?: string; saveAllowed?: boolean; role?: 'jump' | 'target'; via?: string }
@@ -128,7 +127,6 @@ export type AppEvent =
   | { type: 'notice'; message: string };
 
 export interface DesktopApi {
-  readAiView(request: Extract<AiView,{kind:'task'|'log'}> & {offset?:number;cursor?:string}):Promise<BridgeTaskResult | {output:string;nextOffset:number;cursor:string;reset:boolean;eof:boolean}>;
   checkUpdate():Promise<UpdateRelease>;
   downloadUpdate(name:string):Promise<{file:string;canInstall:boolean}|null>;
   installUpdate():Promise<boolean>;

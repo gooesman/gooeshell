@@ -10,7 +10,7 @@ import {McpBridge} from '../src/main/mcp-bridge';
 import {callBridge} from '../src/main/bridge-client';
 import {GOOESHELL_MCP_INSTRUCTIONS} from '../src/shared/mcp-instructions';
 
-test('show_in_app publishes a flat object and preserves per-kind validation through MCP',async t=>{
+test('show_in_app publishes a flat transfer schema and explains removed AI views',async t=>{
   const base=path.resolve('test-output');await fs.mkdir(base,{recursive:true});const root=await fs.mkdtemp(path.join(base,'mcp-show-schema-'));
   const views:unknown[]=[];
   const bridge=new McpBridge(root,{command:process.execPath,args:[],env:{}},async(_name,args)=>{views.push(args);return{requested:true,view:args};},async()=>{});
@@ -20,19 +20,28 @@ test('show_in_app publishes a flat object and preserves per-kind validation thro
   await bridge.setEnabled(true);await client.connect(transport);
   const schema=(await client.listTools()).tools.find(tool=>tool.name==='show_in_app')?.inputSchema;
   assert.ok(schema);assert.equal(schema.type,'object');assert.equal(schema.additionalProperties,false);
-  assert.deepEqual(Object.keys(schema.properties||{}).sort(),['kind','path','sessionId','taskId','transferId']);
-  assert.deepEqual(schema.required,['kind']);
+  assert.deepEqual(Object.keys(schema.properties||{}).sort(),['kind','transferId']);
+  assert.deepEqual(schema.required,['kind','transferId']);
   const id='12345678-1234-4234-8234-123456789abc';
-  const valid=[{kind:'activity'},{kind:'task',sessionId:'fixture',taskId:id},{kind:'log',sessionId:'fixture',path:'/tmp/fixture.log'},{kind:'transfer',transferId:id}];
-  for(const args of valid)assert.notEqual((await client.callTool({name:'show_in_app',arguments:args})).isError,true,JSON.stringify(args));
-  assert.deepEqual(views,valid);
+  const transfer={kind:'transfer',transferId:id};
+  assert.notEqual((await client.callTool({name:'show_in_app',arguments:transfer})).isError,true);
+  assert.deepEqual(views,[transfer]);
   const descriptor=JSON.parse(await fs.readFile(bridge.file,'utf8'));
-  for(const args of [{kind:'activity',sessionId:'fixture'},{kind:'task',sessionId:'fixture'},{kind:'task',sessionId:'fixture',taskId:id,path:'/tmp/extra'},{kind:'log',sessionId:'fixture',path:'relative'},{kind:'transfer',transferId:'bad'},{kind:'unknown'},{kind:'activity',extra:true}]){
-    assert.equal((await client.callTool({name:'show_in_app',arguments:args})).isError,true,JSON.stringify(args));
+  const removed=[
+    {args:{kind:'activity'},alternative:/run_command/},
+    {args:{kind:'task',sessionId:'fixture',taskId:id},alternative:/read_task/},
+    {args:{kind:'log',sessionId:'fixture',path:'/tmp/fixture.log'},alternative:/read_log/},
+  ];
+  const invalid=[{kind:'transfer'},{transferId:id},{kind:'transfer',transferId:'bad'},{...transfer,sessionId:'fixture'},{kind:'unknown'}];
+  for(const {args,alternative} of [...removed,...invalid.map(args=>({args,alternative:null}))]){
+    const result=await client.callTool({name:'show_in_app',arguments:args});
+    assert.equal(result.isError,true,JSON.stringify(args));
+    if(alternative)assert.match(JSON.stringify(result.content),alternative);
     const response=await fetch(`http://127.0.0.1:${descriptor.port}/call`,{method:'POST',headers:{authorization:'Bearer '+descriptor.token},body:JSON.stringify({tool:'show_in_app',arguments:args})});
     assert.equal(response.status,400,JSON.stringify(args));
+    if(alternative)assert.match(await response.text(),alternative);
   }
-  assert.deepEqual(views,valid,'invalid requests do not reach the application');
+  assert.deepEqual(views,[transfer],'invalid requests do not reach the application');
 });
 
 test('MCP stdio bridge authenticates locally, validates calls and revokes in-flight access',async t=>{
@@ -52,7 +61,12 @@ test('MCP stdio bridge authenticates locally, validates calls and revokes in-fli
   assert.equal(client.getInstructions(),GOOESHELL_MCP_INSTRUCTIONS,'the MCP initialize handshake supplies the full guide');
   const tools=(await client.listTools()).tools;
   assert.deepEqual(tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','read_transfer','stop_transfer','show_in_app']);
-  for(const name of ['run_command','start_task','read_log','show_in_app'])assert.match(tools.find(tool=>tool.name===name)?.description||'',/show_in_app|show AI activity/);
+  assert.match(GOOESHELL_MCP_INSTRUCTIONS,/read_task/);
+  assert.match(GOOESHELL_MCP_INSTRUCTIONS,/read_log/);
+  assert.match(GOOESHELL_MCP_INSTRUCTIONS,/show_in_app.*kind=transfer/);
+  assert.doesNotMatch(GOOESHELL_MCP_INSTRUCTIONS,/kind=(activity|log|task)/);
+  for(const name of ['run_command','start_task','read_log'])assert.doesNotMatch(tools.find(tool=>tool.name===name)?.description||'',/show_in_app/);
+  assert.match(tools.find(tool=>tool.name==='show_in_app')?.description||'',/transferId/);
   assert.equal((await client.callTool({name:'list_connections',arguments:{}})).isError,true,'disabled bridge cannot be used');
   await bridge.setEnabled(true);
   const descriptor=JSON.parse(await fs.readFile(bridge.file,'utf8')),url=`http://127.0.0.1:${descriptor.port}/call`;

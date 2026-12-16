@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { X, Plus, RefreshCw, ArrowUp, FolderOpen, Upload, PanelBottom, Maximize, Settings2, Server, FileText, ChevronDown, ChevronUp, Minus, Square, Sun, Moon, Check, SquareTerminal } from 'lucide-react';
+import { X, Plus, RefreshCw, ArrowUp, FolderOpen, Upload, PanelBottom, Maximize, Settings2, Server, FileText, ChevronDown, ArrowUpDown, Minus, Square, Sun, Moon, Check, SquareTerminal } from 'lucide-react';
 import { api, isPreview } from './api';
 import { defaultSettings } from '../shared/defaults';
 import { parentPath } from '../shared/file-paths';
@@ -13,7 +13,7 @@ import useLocalSessions from './useLocalSessions';
 import LocalTerminalLauncher from './LocalTerminalLauncher';
 import { isSshSession, isLocalSession, sessionName, sessionEncoding, sessionAddress } from '../shared/sessions';
 import CommandSidebar from './CommandSidebar';
-import AiActivityPanel from './AiActivityPanel';
+import TransferWorkspace, { activeTransferStates } from './TransferWorkspace';
 import { terminalBackground } from './terminal-theme';
 import { sameConnection } from '../shared/connections';
 import './workspace.css';
@@ -34,14 +34,15 @@ type Toast = { id: number; message: string; error?: boolean };
 type SudoTask = { label: string; run: (elevation: Elevation) => Promise<unknown> };
 type Context = FileTarget & { x: number; y: number; entry?: FileEntry; entries: FileEntry[] };
 type TransferDraft = { sessionId: string; direction: TransferRequest['direction']; sources: string[]; destinationDir: string; connectionName: string };
-const activeTransferStates: TransferInfo['state'][] = ['queued', 'checking', 'packing', 'transferring', 'extracting'];
+const transferTabId = 'transfers';
+type TransferTab = { returnTabId: string; focusRequest?: { id: string } };
+
 const dragMime = 'application/x-gooeshell-files';
 const appIcon = './gooeshell-icon.png';
 function sameEndpoint(a: {host:string;port:number}, b: {host:string;port:number}) { return a.host.trim().replace(/^\[|\]$/g, '').toLowerCase() === b.host.trim().replace(/^\[|\]$/g, '').toLowerCase() && a.port === b.port; }
 function keyCombo(e: KeyboardEvent | React.KeyboardEvent) { if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return ''; return keyChord('nativeEvent' in e ? e.nativeEvent as KeyboardEvent : e); }
 const mouseNames: Record<string, string> = { MouseMiddle: '中键单击', MouseRight: '右键单击', MouseBack: '后退侧键', MouseForward: '前进侧键' };
 function shortcutLabel(value: string) { return value.split('+').map(part => mouseNames[part] || ({ Space: '空格', Enter: '回车', Backspace: '退格', Delete: '删除键', Escape: 'Esc', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' } as Record<string, string>)[part] || part).join(' + '); }
-function bytes(value: number) { if (!Number.isFinite(value) || value < 0) return '—'; if (value < 1024) return `${value} B`; const unit = Math.min(4, Math.floor(Math.log(value) / Math.log(1024))); return `${(value / 1024 ** unit).toFixed(value / 1024 ** unit < 10 ? 1 : 0)} ${['B', 'KB', 'MB', 'GB', 'TB'][unit]}`; }
 function basename(path: string) { return path.replace(/[\\/]$/, '').split(/[\\/]/).pop() || path; }
 function joinPath(base: string, leaf: string, side: Side) { const sep = side === 'local' && base.includes('\\') ? '\\' : '/'; return base.replace(/[\\/]$/, '') + sep + leaf; }
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
@@ -75,36 +76,6 @@ function TransferDialog({ draft, disconnected, close, submit }: { draft: Transfe
   </Modal>;
 }
 
-function remainingTime(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds < 0) return '估算中';
-  if (seconds < 1) return '即将传完';
-  if (seconds < 60) return `剩余约 ${Math.ceil(seconds)} 秒`;
-  if (seconds < 3600) return `剩余约 ${Math.ceil(seconds / 60)} 分钟`;
-  if (seconds < 86400) return `剩余约 ${(seconds / 3600).toFixed(1)} 小时`;
-  return `剩余约 ${Math.ceil(seconds / 86400)} 天`;
-}
-function TransferRow({ transfer, cancel, retry, context, busy }: { transfer: TransferInfo; cancel: () => void; retry: () => void; context: (event: React.MouseEvent) => void; busy: boolean }) {
-  const preparing = transfer.state === 'packing' || transfer.state === 'extracting';
-  const checking = transfer.state === 'checking';
-  const verification = checking ? transfer.verification : undefined;
-  const indeterminate = (preparing && !transfer.total) || (checking && (!verification || !(verification.total > 0)));
-  const archived = transfer.mode === 'archive';
-  const transferring = transfer.state === 'transferring';
-  const speed = transfer.bytesPerSecond;
-  const validSpeed = speed !== undefined && Number.isFinite(speed) && speed >= 0;
-  const eta = validSpeed && speed > 0 && transfer.total > 0 ? remainingTime(Math.max(0, transfer.total - transfer.done) / speed) : '估算中';
-  const status = verification ? verification.stage === 'resume' ? '校验已有内容' : '校验文件' : ({ queued: '等待中', checking: '检查文件中', packing: '打包压缩中', transferring: '传输中', extracting: '自动解压中', completed: '已完成', cancelled: '已取消', failed: '失败' })[transfer.state];
-  const progressDone = verification?.done ?? transfer.done, progressTotal = verification?.total ?? transfer.total;
-  const percent = transfer.state === 'completed' ? 100 : indeterminate ? 0 : progressTotal > 0 ? Math.max(0, Math.min(100, progressDone / progressTotal * 100)) : 0;
-  const detail = verification ? `已校验 ${bytes(verification.done)} / ${bytes(verification.total)}` : checking ? '正在检查文件' : archived ? preparing ? transfer.total ? `文件 · ${bytes(transfer.done)} / ${bytes(transfer.total)}` : (transfer.state === 'packing' ? '正在生成压缩包' : '正在恢复文件与目录') : transfer.state === 'transferring' ? `压缩包 · ${bytes(transfer.done)} / ${bytes(transfer.total)}` : transfer.state === 'completed' ? '已传输并自动解压' : transfer.state === 'queued' ? '等待开始' : '任务已停止' : `${bytes(transfer.done)} / ${bytes(transfer.total)}`;
-  return <div className="transfer-row" data-transfer-id={transfer.id} tabIndex={0} onContextMenu={context} title={transfer.error || `${archived ? '打包压缩传输 · ' : ''}${transfer.source} → ${transfer.destination}`}>
-    <span className="transfer-direction">{transfer.direction === 'server' ? '⇄' : transfer.direction === 'upload' ? '↑' : '↓'}</span><span className="transfer-name">{transfer.name}{transfer.direction==='server'&&<span className="transfer-mode-badge">{transfer.route==='pull'?'反向拉取':transfer.route==='push'?'直推':'检测路线'}</span>}{archived && <span className="transfer-mode-badge">压缩</span>}</span><span className="transfer-detail" title={detail}>{detail}</span>
-    <div className="transfer-metrics" title={transferring ? archived ? '速度和剩余时间按压缩包估算，不含打包与解压时间' : '按近期实际传输速度估算剩余时间' : undefined}>{transferring && <><span className="transfer-speed">{validSpeed ? `${bytes(Math.round(speed))}/s` : '测速中'}</span><span className="transfer-eta">{eta}</span></>}{verification && !indeterminate && <span className="transfer-verification-percent">{Math.round(percent)}%</span>}</div>
-    <div className={`transfer-progress${indeterminate ? ' indeterminate' : ''}`} role="progressbar" aria-label={`${transfer.name}：${status}${archived && transfer.state === 'transferring' ? '（压缩包）' : ''}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={indeterminate ? undefined : Math.round(percent)}><span style={{ width: indeterminate ? '40%' : `${percent}%` }} /></div><span className={`transfer-status ${transfer.state}`}>{busy ? '正在停止…' : status}</span>
-    {activeTransferStates.includes(transfer.state) ? <IconButton title="取消传输" disabled={busy} onClick={cancel}>×</IconButton> : transfer.state === 'failed' || transfer.state === 'cancelled' ? <IconButton title={archived ? '重新打包传输' : '继续传输'} disabled={busy} onClick={retry}>↻</IconButton> : <span style={{ width: 23 }} />}
-  </div>;
-}
-
 function PermissionsDialog({ entry, apply, close }: { entry: FileEntry; apply: (mode: number) => Promise<void>; close: () => void }) {
   const [mode, setMode] = useState((entry.mode ?? 0o644) & 0o777); const [octal, setOctal] = useState(((entry.mode ?? 0o644) & 0o777).toString(8).padStart(3, '0')); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   return <Modal title="文件权限" compact close={close} footer={<><button className="button secondary" onClick={close}>取消</button><button className="button primary" disabled={busy || !/^[0-7]{3}$/.test(octal)} onClick={async () => { setBusy(true); try { await apply(mode); close(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } }}>应用权限</button></>}><div className="modal-body"><div className="dialog-path">{entry.path}</div><table className="permission-table"><thead><tr><th>身份</th><th>读取 r</th><th>写入 w</th><th>执行 x</th></tr></thead><tbody>{[['所有者', 6], ['所属组', 3], ['其他人', 0]].map(([name, shift]) => <tr key={name}><td>{name}</td>{[4, 2, 1].map(bit => { const mask = bit << Number(shift); return <td key={bit}><input aria-label={`${name}${{ 4: '读取', 2: '写入', 1: '执行' }[bit]}`} type="checkbox" checked={!!(mode & mask)} onChange={e => { const next = e.target.checked ? mode | mask : mode & ~mask; setMode(next); setOctal(next.toString(8).padStart(3, '0')); }} /></td>; })}</tr>)}</tbody></table><div className="permission-octal"><span>八进制权限</span><input aria-label="八进制权限" value={octal} maxLength={3} inputMode="numeric" pattern="[0-7]{3}" onChange={e => { setOctal(e.target.value); if (/^[0-7]{3}$/.test(e.target.value)) setMode(parseInt(e.target.value, 8)); }} /><span className="mono">{modeText(mode)}</span></div><p className="settings-description" style={{ marginTop: 14 }}>读取：查看内容；写入：修改内容。执行：运行文件，或进入目录。仅修改此项，不递归修改子目录。已有特殊位会保留，此处不能新增或移除特殊位。</p>{((entry.mode || 0) & 0o7000) !== 0 && <div className="form-note">已有特殊位：{[[0o4000, 'setuid'], [0o2000, 'setgid'], [0o1000, 'sticky']].filter(([bit]) => ((entry.mode || 0) & Number(bit)) !== 0).map(([, name]) => name).join('、')}。保存时会保留。</div>}{error && <div className="form-error">{error}</div>}</div></Modal>;
@@ -119,8 +90,11 @@ export default function App() {
   const [hostKeyPreferences, setHostKeyPreferences] = useState<HostKeyPreference[]>([]); const [settings, setSettings] = useState<AppSettings>(defaultSettings); const [sessions, setSessions] = useState<SessionInfo[]>([]); const [tabs, setTabs] = useState<string[]>(() => [crypto.randomUUID()]); const [activeId, setActiveId] = useState(() => tabs[0]); const [closed, setClosed] = useState<Record<string, string>>({}); const [version, setVersion] = useState('');
   const [keyPush, setKeyPush] = useState<{ profile: HostProfile; credentials: CredentialUpdate } | null>(null);
   const [connection, setConnection] = useState<{ profile?: HostProfile; tabId?: string } | null>(null); const [connecting, setConnecting] = useState(false); const [connectionError, setConnectionError] = useState(''); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsPage, setSettingsPage] = useState<string | undefined>(); const [themeSaving, setThemeSaving] = useState(false); const [hostKeys, setHostKeys] = useState<Extract<AppEvent, { type: 'hostKey' }>[]>([]); const hostKey = hostKeys[0] || null;
-  const [filesVisible, setFilesVisible] = useState(false); const [filesHeight, setFilesHeight] = useState(330); const [zen, setZen] = useState(false); const [terminalHeaderVisible, setTerminalHeaderVisible] = useState(true); const [sidebarCollapsed, setSidebarCollapsed] = useState(false); const [transfers, setTransfers] = useState<TransferInfo[]>([]); const [queueCollapsed, setQueueCollapsed] = useState(true); const [toasts, setToasts] = useState<Toast[]>([]); const [sudoTask, setSudoTask] = useState<SudoTask | null>(null); const [context, setContext] = useState<Context | null>(null); const [permissions, setPermissions] = useState<(FileTarget & {entry: FileEntry}) | null>(null);
-  const [queueHeight, setQueueHeight] = useState(102);
+  const [filesVisible, setFilesVisible] = useState(false); const [filesHeight, setFilesHeight] = useState(330); const [zen, setZen] = useState(false); const [terminalHeaderVisible, setTerminalHeaderVisible] = useState(true); const [sidebarCollapsed, setSidebarCollapsed] = useState(false); const [toasts, setToasts] = useState<Toast[]>([]); const [sudoTask, setSudoTask] = useState<SudoTask | null>(null); const [context, setContext] = useState<Context | null>(null); const [permissions, setPermissions] = useState<(FileTarget & {entry: FileEntry}) | null>(null);
+  const [transfers, setTransfers] = useState<TransferInfo[]>([]);
+  const [transferTab, setTransferTab] = useState<TransferTab | null>(null);
+  const viewingTransfers = activeId === transferTabId;
+  const showFiles = filesVisible && !viewingTransfers && !zen;
   const [local, setLocal] = useState<FileListing>({ path: '', entries: [] }); const [remote, setRemote] = useState<FileListing>({ path: '', entries: [] }); const [loading, setLoading] = useState<Record<Side, boolean>>({ local: false, remote: false }); const [fileErrors, setFileErrors] = useState<Record<Side, string>>({ local: '', remote: '' }); const [selection, setSelection] = useState<Record<Side, string[]>>({ local: [], remote: [] });
   const [externalEdits, setExternalEdits] = useState<ExternalEdit[]>([]); const [externalOpen, setExternalOpen] = useState(false);
   const [editor, setEditor] = useState<EditorTarget | null>(null); const [operationDialog, setOperationDialog] = useState<FileAction | null>(null); const [commandOutput, setCommandOutput] = useState<{ title: string; text: string } | null>(null); const [initialError, setInitialError] = useState('');
@@ -132,7 +106,7 @@ export default function App() {
   const deletedTransfers = useRef(new Set<string>());
   const transfersRef = useRef(transfers); transfersRef.current = transfers;
   const menuTransfer = transferMenu ? transfers.find(transfer => transfer.id === transferMenu.id) : undefined;
-  useEffect(() => { setTransferMenu(null); }, [activeId, filesVisible, queueCollapsed]);
+  useEffect(() => { setTransferMenu(null); }, [activeId]);
   const [following, setFollowing] = useState<Record<string, boolean>>({});
   const [followStatus, setFollowStatus] = useState<Record<string, string>>({});
   const followingRef = useRef(following); followingRef.current = following;
@@ -140,9 +114,6 @@ export default function App() {
   const connectionMenuElement = useRef<HTMLDivElement>(null);
   const menuSession = connectionMenu?.sessionId ? sessions.filter(isSshSession).find(session => session.id === connectionMenu.sessionId) : undefined;
   const [commandsVisible, setCommandsVisible] = useState(false);
-  const [aiVisible, setAiVisible] = useState(false);
-  const openAi = useCallback(() => { setZen(false); setAiVisible(true); }, []);
-  const openAiTransfer = useCallback(() => { setZen(false); setFilesVisible(true); setQueueCollapsed(false); }, []);
   const [commandLibrary, setCommandLibrary] = useState<CommandLibrary>({ groups: [], commands: [] });
   const [commandModalOpen, setCommandModalOpen] = useState(false), [commandLoadError, setCommandLoadError] = useState('');
   const commandSenders = useRef(new Map<string, TerminalCommandSender>());
@@ -150,8 +121,24 @@ export default function App() {
   const refreshCommands = useCallback(async () => { try { const library = await api.commandLibrary(); setCommandLibrary(library); setCommandLoadError(''); } catch (error) { setCommandLoadError(errorText(error)); throw error; } }, []);
   const terminalRegion = useRef<HTMLElement>(null);
   const connectionCancelled = useRef(false);
-  const active = sessions.find(session => session.id === activeId); const connected = !!active && !closed[active.id]; const activeSsh = active && isSshSession(active) ? active : undefined; const remoteConnected = !!activeSsh && connected; const activeRef = useRef(active?.id || ''); const sessionsRef = useRef(sessions); sessionsRef.current = sessions; const remoteSessionRef = useRef(remoteConnected ? activeSsh?.id || '' : ''); remoteSessionRef.current = remoteConnected ? activeSsh?.id || '' : ''; const listingsRef = useRef({ local, remote }); const transferRequests = useRef(new Map<string, TransferRequest | ServerTransferRequest>()); const remotePaths = useRef(new Map<string, string>()); const loadGeneration = useRef<Record<Side, number>>({ local: 0, remote: 0 }); const nextToast = useRef(0);
-  activeRef.current = active?.id || ''; listingsRef.current = { local, remote };
+  const active = sessions.find(session => session.id === activeId);
+  const connected = !!active && !closed[active.id];
+  // The files belong to the last terminal tab even while the transfer page has focus.
+  const returnTabId = transferTab && tabs.includes(transferTab.returnTabId) ? transferTab.returnTabId : tabs.at(-1);
+  const fileSession = viewingTransfers ? sessions.find(session => (session.tabId || session.id) === returnTabId) : active;
+  const fileSessionId = fileSession?.id || (viewingTransfers ? returnTabId : activeId) || '';
+  const activeSsh = fileSession && isSshSession(fileSession) ? fileSession : undefined;
+  const remoteConnected = !!activeSsh && !closed[activeSsh.id];
+  const activeRef = useRef(''), remoteSessionRef = useRef('');
+  activeRef.current = fileSession?.id || '';
+  remoteSessionRef.current = remoteConnected ? activeSsh.id : '';
+  const sessionsRef = useRef(sessions); sessionsRef.current = sessions;
+  const listingsRef = useRef({ local, remote }); listingsRef.current = { local, remote };
+  const transferRequests = useRef(new Map<string, TransferRequest | ServerTransferRequest>());
+  const remotePaths = useRef(new Map<string, string>());
+  const loadGeneration = useRef<Record<Side, number>>({ local: 0, remote: 0 });
+  const [pendingRefresh, setPendingRefresh] = useState<Partial<Record<Side, string>>>({});
+  const nextToast = useRef(0);
   const notify = useCallback((message: string, error = false) => { const id = ++nextToast.current; setToasts(prev => [...prev.slice(-3), { id, message, error }]); setTimeout(() => setToasts(prev => prev.filter(toast => toast.id !== id)), error ? 10000 : 5000); }, []);
   const removeTransferRow = (id: string) => {
     deletedTransfers.current.add(id);
@@ -180,7 +167,9 @@ export default function App() {
   };
   const showTransferMenu = (event: React.MouseEvent, id: string) => {
     event.preventDefault(); event.stopPropagation(); setContext(null); setConnectionMenu(null);
-    setTransferMenu({id, x: event.clientX, y: event.clientY});
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const keyboard = event.detail === 0 && event.type === 'click';
+    setTransferMenu({ id, x: keyboard ? bounds.left : event.clientX, y: keyboard ? bounds.bottom : event.clientY });
   };
   const manager = useConnections({ sessions, setSessions, tabs, setTabs, activeId, setActiveId, closed, notify, sudoSubmit: settings.sudoPasswordSubmit });
   const managerRef = useRef(manager); managerRef.current = manager;
@@ -196,7 +185,30 @@ export default function App() {
     setConnectionMenu(null); setContext(null);
   }, []);
   const activeTabId = active?.tabId || active?.id || activeId;
+  const openTransfers = useCallback((id?: string) => {
+    setZen(false);
+    setContext(null);
+    setConnectionMenu(null);
+    setTransferMenu(null);
+    setTransferTab(previous => ({
+      returnTabId: activeTabId === transferTabId ? previous?.returnTabId || '' : activeTabId,
+      focusRequest: id ? { id } : undefined,
+    }));
+    setActiveId(transferTabId);
+  }, [activeTabId]);
+  const returnToWorkspace = useCallback(() => {
+    if (!returnTabId) { openNewTab(); return; }
+    setActiveId(sessions.find(item => (item.tabId || item.id) === returnTabId)?.id || returnTabId);
+  }, [openNewTab, returnTabId, sessions]);
+  const closeTransfers = () => {
+    if (viewingTransfers) returnToWorkspace();
+    setTransferTab(null);
+  };
+  useLayoutEffect(() => {
+    if (transferTab) document.querySelector('.tabbar [aria-selected="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [activeTabId, transferTab]);
   useEffect(() => {
+    if (activeTabId === transferTabId) return;
     if (!tabs.length) { openNewTab(); return; }
     if (!tabs.includes(activeTabId)) {
       const next = tabs.at(-1)!;
@@ -216,10 +228,77 @@ export default function App() {
     finally { setThemeSaving(false); }
   };
   const doOperation = useCallback(async (label: string, operation: (elevation: Elevation) => Promise<unknown>, allowElevation = true) => { try { await operation({}); } catch (e) { const message = errorText(e); if (allowElevation && /PERMISSION_DENIED|permission denied|权限不足/i.test(message)) setSudoTask({ label, run: operation }); else notify(message, true); } }, [notify]);
-  const loadFiles = useCallback(async (side: Side, path: string, elevation: Elevation = {}) => { const sessionId = side === 'remote' ? remoteSessionRef.current : activeRef.current; if (side === 'remote' && !sessionId) return; const generation = ++loadGeneration.current[side]; setLoading(prev => ({ ...prev, [side]: true })); setFileErrors(prev => ({ ...prev, [side]: '' })); try { const listing = side === 'local' ? await api.localList(path) : await api.remoteList({ sessionId, path: path || '.', ...elevation }); if (generation !== loadGeneration.current[side] || (side === 'remote' && activeRef.current !== sessionId)) return; (side === 'local' ? setLocal : setRemote)(listing); if (side === 'remote') remotePaths.current.set(sessionId, listing.path); setSelection(prev => ({ ...prev, [side]: [] })); } catch (e) { if (generation !== loadGeneration.current[side] || (side === 'remote' && activeRef.current !== sessionId)) return; const message = errorText(e); setFileErrors(prev => ({ ...prev, [side]: message.replace(/^.*?PERMISSION_DENIED:?\s*/, '') })); if (side === 'remote' && /PERMISSION_DENIED|permission denied|权限不足/i.test(message) && !elevation.elevated) { followingRef.current = {...followingRef.current, [sessionId]: false}; setFollowing(followingRef.current); setFollowStatus(previous => ({...previous, [sessionId]: '权限不足，目录跟随已暂停'})); setSudoTask({ label: `读取目录 ${path}`, run: async elevate => { const listing = await api.remoteList({ sessionId, path, ...elevate }); if (activeRef.current === sessionId && generation === loadGeneration.current[side]) { setRemote(listing); remotePaths.current.set(sessionId, listing.path); setFileErrors(prev => ({ ...prev, remote: '' })); } } }); } else if (elevation.elevated) throw e; } finally { if (generation === loadGeneration.current[side]) setLoading(prev => ({ ...prev, [side]: false })); } }, []);
+  const loadFiles = useCallback(async (side: Side, path: string, elevation: Elevation = {}, preserveSelection = false) => {
+    const sessionId = side === 'remote' ? remoteSessionRef.current : activeRef.current;
+    if (side === 'remote' && !sessionId) return;
+    const generation = ++loadGeneration.current[side];
+    const current = () => generation === loadGeneration.current[side] && (side === 'local' || activeRef.current === sessionId);
+    setLoading(prev => ({ ...prev, [side]: true }));
+    setFileErrors(prev => ({ ...prev, [side]: '' }));
+    try {
+      const listing = side === 'local' ? await api.localList(path) : await api.remoteList({ sessionId, path: path || '.', ...elevation });
+      if (!current()) return;
+      (side === 'local' ? setLocal : setRemote)(listing);
+      if (side === 'remote') remotePaths.current.set(sessionId, listing.path);
+      const remaining = preserveSelection && listing.path === path ? new Set(listing.entries.map(entry => entry.path)) : null;
+      setSelection(prev => ({ ...prev, [side]: remaining ? prev[side].filter(item => remaining.has(item)) : [] }));
+    } catch (e) {
+      if (!current()) return;
+      const message = errorText(e);
+      setFileErrors(prev => ({ ...prev, [side]: message.replace(/^.*?PERMISSION_DENIED:?\s*/, '') }));
+      if (side === 'remote' && /PERMISSION_DENIED|permission denied|权限不足/i.test(message) && !elevation.elevated) {
+        followingRef.current = { ...followingRef.current, [sessionId]: false };
+        setFollowing(followingRef.current);
+        setFollowStatus(previous => ({ ...previous, [sessionId]: '权限不足，目录跟随已暂停' }));
+        setSudoTask({ label: `读取目录 ${path}`, run: async elevate => {
+          const listing = await api.remoteList({ sessionId, path, ...elevate });
+          if (!current()) return;
+          setRemote(listing);
+          remotePaths.current.set(sessionId, listing.path);
+          setFileErrors(prev => ({ ...prev, remote: '' }));
+        } });
+      } else if (elevation.elevated) throw e;
+    } finally {
+      if (generation === loadGeneration.current[side]) setLoading(prev => ({ ...prev, [side]: false }));
+    }
+  }, []);
+  useEffect(() => {
+    // Wait for navigation to finish before refreshing the directory currently on screen.
+    for (const side of ['local', 'remote'] as const) {
+      if (!pendingRefresh[side] || loading[side]) continue;
+      setPendingRefresh(previous => ({ ...previous, [side]: undefined }));
+      if (side === 'local' || pendingRefresh[side] === remoteSessionRef.current) {
+        void loadFiles(side, listingsRef.current[side].path, {}, true);
+      }
+    }
+  }, [pendingRefresh, loading, loadFiles]);
   useEffect(() => { let cancelled = false; api.initial().then(state => { if (cancelled) return; setProfiles(state.profiles); setCatalog(state.connections || state.profiles); setGroups(state.groups || []); setHistory(state.connectionHistory || []); setHostKeyPreferences(state.hostKeyPreferences || []); setSettings({ ...defaultSettings, ...state.settings, shortcuts: { ...defaultSettings.shortcuts, ...state.settings.shortcuts } }); setVersion(state.version); setLocalHome(state.localHome); void loadFiles('local', state.localHome); }).catch(e => { if (!cancelled) setInitialError(errorText(e)); }); return () => { cancelled = true; }; }, [loadFiles]);
-  useEffect(() => { ++loadGeneration.current.remote; setLoading(prev => ({...prev, remote: false})); setContext(null); setRemote({ path: remotePaths.current.get(activeId) || '', entries: [] }); setSelection(prev => ({ ...prev, remote: [] })); setFileErrors(prev => ({ ...prev, remote: '' })); if (activeSsh?.id && !closed[activeSsh.id]) void loadFiles('remote', remotePaths.current.get(activeSsh.id) || '.'); }, [activeSsh?.id, activeId, closed[activeSsh?.id || ''], loadFiles]);
-  useEffect(() => api.onEvent(event => { if (event.type === 'hostKey') setHostKeys(current => [...current.filter(question => question.requestId !== event.requestId),event]); if (event.type === 'hostKeyCancelled') setHostKeys(current => current.filter(question => question.requestId !== event.requestId)); if (event.type === 'notice') notify(event.message); if (event.type === 'sessionClosed') { const session = sessionsRef.current.find(item => item.id === event.sessionId); const message = event.message || (session && isLocalSession(session) ? '本地进程已退出' : '服务器连接已关闭'); setClosed(prev => ({ ...prev, [event.sessionId]: message })); if (session) notify(message); } if (event.type === 'transfer') { const transfer = event.transfer; if (deletedTransfers.current.has(transfer.id)) return; setTransfers(prev => { const i = prev.findIndex(item => item.id === transfer.id); if (i < 0) return [...prev, transfer]; const next = [...prev]; next[i] = transfer; return next; }); if (transfer.state === 'completed') { transferRequests.current.delete(transfer.id); const side = transfer.direction === 'download' ? 'local' : 'remote'; if (side === 'local' || (transfer.direction === 'server' ? transfer.targetSessionId : transfer.sessionId) === activeRef.current) void loadFiles(side, listingsRef.current[side].path); } if (transfer.state === 'failed') notify(`${transfer.name}：${transferErrorMessage(transfer.error || '传输失败')}`, true); } }), [loadFiles, notify]);
+  useEffect(() => { ++loadGeneration.current.remote; setLoading(prev => ({...prev, remote: false})); setContext(null); setRemote({ path: remotePaths.current.get(fileSessionId) || '', entries: [] }); setSelection(prev => ({ ...prev, remote: [] })); setFileErrors(prev => ({ ...prev, remote: '' })); if (activeSsh?.id && !closed[activeSsh.id]) void loadFiles('remote', remotePaths.current.get(activeSsh.id) || '.'); }, [activeSsh?.id, fileSessionId, closed[activeSsh?.id || ''], loadFiles]);
+  useEffect(() => api.onEvent(event => { if (event.type === 'hostKey') setHostKeys(current => [...current.filter(question => question.requestId !== event.requestId),event]); if (event.type === 'hostKeyCancelled') setHostKeys(current => current.filter(question => question.requestId !== event.requestId)); if (event.type === 'notice') notify(event.message); if (event.type === 'sessionClosed') { const session = sessionsRef.current.find(item => item.id === event.sessionId); const message = event.message || (session && isLocalSession(session) ? '本地进程已退出' : '服务器连接已关闭'); setClosed(prev => ({ ...prev, [event.sessionId]: message })); if (session) notify(message); }
+    if (event.type === 'aiShow') {
+      const id = event.view.transferId;
+      if (deletedTransfers.current.has(id)) { notify('这条传输记录已清除。'); return; }
+      setTransfers(previous => previous.some(item => item.id === id) ? previous : [event.transfer, ...previous]);
+      openTransfers(id);
+    }
+    if (event.type !== 'transfer') return;
+    const transfer = event.transfer;
+    if (deletedTransfers.current.has(transfer.id)) return;
+    setTransfers(previous => {
+      const index = previous.findIndex(item => item.id === transfer.id);
+      if (index < 0) return [transfer, ...previous];
+      const next = [...previous];
+      next[index] = transfer;
+      return next;
+    });
+    if (transfer.state === 'completed') {
+      transferRequests.current.delete(transfer.id);
+      const side = transfer.direction === 'download' ? 'local' : 'remote';
+      const target = transfer.direction === 'server' ? transfer.targetSessionId : transfer.sessionId;
+      if (side === 'local' || target === activeRef.current) setPendingRefresh(previous => ({ ...previous, [side]: target }));
+    }
+    if (transfer.state === 'failed') notify(`${transfer.name}：${transferErrorMessage(transfer.error || '传输失败')}`, true);
+  }), [notify, openTransfers]);
   useEffect(() => {
     let alive = true; let states = new Map<string, ExternalEdit['state']>();
     const update = (edits: ExternalEdit[]) => { states = new Map(edits.map(edit => [edit.id, edit.state])); setExternalEdits(edits); };
@@ -230,7 +309,7 @@ export default function App() {
   const toggleCommands = useCallback(() => { if (zen) { setZen(false); setCommandsVisible(true); } else setCommandsVisible(value => !value); }, [zen]);
   useEffect(() => { if (commandsVisible) void refreshCommands().catch(() => {}); }, [commandsVisible, refreshCommands]);
   const sendSavedCommand = async (command: SavedCommand, mode: 'insert' | 'execute', borrowed: boolean) => {
-    const target = activeRef.current;
+    const target = active?.id;
     if (!target || closed[target]) throw new Error('请先连接目标终端。');
     const sender = commandSenders.current.get(target); if (!sender) throw new Error('终端正在初始化，请稍后再试。');
     const group = commandLibrary.groups.find(value => value.id === command.groupId);
@@ -238,11 +317,26 @@ export default function App() {
     await sender({commandId:command.id,mode,allowOtherConnection:borrowed,expectedCommand:command.command,expectedGroupId:command.groupId,expectedConnectionId:group.connectionId,expectedConfirmBeforeRun:command.confirmBeforeRun});
     if (isPreview) notify('浏览器演示：命令未发送到真实服务器。');
   };
-  const toggleFiles = useCallback(() => { if (zen) { setZen(false); setFilesVisible(true); } else setFilesVisible(value => !value); }, [zen]);
+  const toggleFiles = useCallback(() => {
+    if (viewingTransfers) returnToWorkspace();
+    if (zen || viewingTransfers) { setZen(false); setFilesVisible(true); }
+    else setFilesVisible(value => !value);
+  }, [zen, viewingTransfers, returnToWorkspace]);
   useEffect(() => {
     const modalOpen = !!(externalOpen || connection || settingsOpen || sudoTask || hostKey || editor || operationDialog || permissions || commandOutput || keyPush || manager.authPrompt || groupDraft || deleteTarget || commandModalOpen);
     const findAction = (combo: string) => { if (!combo) return undefined; const id = Object.entries(settings.shortcuts).find(([, value]) => value && value.toLowerCase() === combo.toLowerCase())?.[0]; return id && ['commands', 'connect', 'settings', 'sidebar', 'terminalHeader', 'previousTab', 'nextTab', 'files', 'maximize', 'fullscreen', 'zen'].includes(id) ? id : undefined; };
-    const run = (id: string) => { if (id === 'commands') toggleCommands(); if ((id === 'previousTab' || id === 'nextTab') && tabs.length) { const index = tabs.indexOf(activeTabId); const next = tabs[(index + (id === 'previousTab' ? -1 : 1) + tabs.length) % tabs.length]; setActiveId(sessions.find(session => (session.tabId || session.id) === next)?.id || next); } if (id === 'connect') { setConnectionError(''); setQuickType('ssh'); setConnection({ tabId: active ? undefined : activeId }); } if (id === 'settings') (setSettingsPage(undefined), setSettingsOpen(true)); if (id === 'sidebar') { if (zen) { setZen(false); setSidebarCollapsed(false); } else setSidebarCollapsed(value => !value); } if (id === 'terminalHeader') setTerminalHeaderVisible(value => !value); if (id === 'files') toggleFiles(); if (id === 'maximize') api.maximize(); if (id === 'fullscreen') void api.fullscreen().catch(e => notify(errorText(e), true)); if (id === 'zen') setZen(value => !value); };
+    const run = (id: string) => {
+      if (id === 'commands') toggleCommands();
+      if (id === 'previousTab' || id === 'nextTab') {
+        const order = transferTab ? [...tabs, transferTabId] : tabs;
+        const index = order.indexOf(activeTabId);
+        const next = order[(index + (id === 'previousTab' ? -1 : 1) + order.length) % order.length];
+        if (next === transferTabId) openTransfers();
+        else if (next) setActiveId(sessions.find(session => (session.tabId || session.id) === next)?.id || next);
+      }
+      if (id === 'connect') { setConnectionError(''); setQuickType('ssh'); setConnection({ tabId: active || viewingTransfers ? undefined : activeId }); }
+      if (id === 'settings') (setSettingsPage(undefined), setSettingsOpen(true)); if (id === 'sidebar') { if (zen) { setZen(false); setSidebarCollapsed(false); } else setSidebarCollapsed(value => !value); } if (id === 'terminalHeader' && !viewingTransfers) setTerminalHeaderVisible(value => !value); if (id === 'files') toggleFiles(); if (id === 'maximize') api.maximize(); if (id === 'fullscreen') void api.fullscreen().catch(e => notify(errorText(e), true)); if (id === 'zen' && !viewingTransfers) setZen(value => !value);
+    };
     const withinTerminal = (target: EventTarget | null) => target instanceof Element && !!target.closest('.terminal-region .xterm');
     const keyboard = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || modalOpen || (event.target instanceof Element && event.target.closest('.terminal-paste-dialog'))) return;
@@ -256,7 +350,7 @@ export default function App() {
     const suppressMouseDefault = (event: MouseEvent) => { if (withinTerminal(event.target) && findAction(mouseChord(event))) { event.preventDefault(); event.stopImmediatePropagation(); } };
     const region = terminalRegion.current; window.addEventListener('keydown', keyboard, true); region?.addEventListener('mousedown', mouse, true); region?.addEventListener('contextmenu', suppressMouseDefault, true); region?.addEventListener('auxclick', suppressMouseDefault, true);
     return () => { window.removeEventListener('keydown', keyboard, true); region?.removeEventListener('mousedown', mouse, true); region?.removeEventListener('contextmenu', suppressMouseDefault, true); region?.removeEventListener('auxclick', suppressMouseDefault, true); };
-  }, [settings.shortcuts, externalOpen, connection, settingsOpen, sudoTask, hostKey, editor, operationDialog, permissions, commandOutput, keyPush, manager.authPrompt, groupDraft, deleteTarget, commandModalOpen, toggleCommands, notify, zen, sessions, tabs, activeTabId, activeId, toggleFiles]);
+  }, [settings.shortcuts, externalOpen, connection, settingsOpen, sudoTask, hostKey, editor, operationDialog, permissions, commandOutput, keyPush, manager.authPrompt, groupDraft, deleteTarget, commandModalOpen, toggleCommands, notify, zen, sessions, tabs, activeTabId, activeId, toggleFiles, transferTab, viewingTransfers, openTransfers]);
   useLayoutEffect(() => {
     const menu = connectionMenuElement.current;
     if (!connectionMenu || !menu) return;
@@ -317,13 +411,26 @@ export default function App() {
   };
   const startTransfer = (side: Side, paths: string[], sessionId?: string) => { const target = captureTransferTarget(side, sessionId); if (target && paths.length) setTransferDraft({ ...target, sources: [...paths] }); };
   const chooseUpload = async () => { const target = captureTransferTarget('local'); if (!target) return; try { const paths = await api.chooseFiles({ multiple: true, title: '选择上传文件' }); if (paths.length) setTransferDraft({ ...target, sources: [...paths] }); } catch (error) { notify(errorText(error), true); } };
-  const submitTransfer = async (draft: TransferDraft, mode: 'direct' | 'archive') => { setTransferDraft(null); setQueueCollapsed(false); for (const source of draft.sources) await queueTransfer({ sessionId: draft.sessionId, direction: draft.direction, source, destinationDir: draft.destinationDir, mode, resume: mode !== 'archive' }); };
-  const queueServerTransfer = async (request:ServerTransferRequest) => {const id=await api.serverTransfer(request);transferRequests.current.set(id,request);setQueueCollapsed(false);setFilesVisible(true);};
+  const submitTransfer = async (draft: TransferDraft, mode: 'direct' | 'archive') => { setTransferDraft(null); for (const source of draft.sources) await queueTransfer({ sessionId: draft.sessionId, direction: draft.direction, source, destinationDir: draft.destinationDir, mode, resume: mode !== 'archive' }); };
+  const queueServerTransfer = async (request: ServerTransferRequest) => {
+    const id = await api.serverTransfer(request);
+    if (!deletedTransfers.current.has(id)) transferRequests.current.set(id, request);
+  };
   const retryTransfer = async (transfer: TransferInfo) => {
     const saved=transferRequests.current.get(transfer.id);
     try{
-      if(transfer.direction==='server')await queueServerTransfer(saved as ServerTransferRequest||{sessionId:transfer.sessionId,targetSessionId:transfer.targetSessionId!,source:transfer.source,destinationDir:parentPath(transfer.destination,'remote'),route:'auto'});
-      else await queueTransfer(saved as TransferRequest||{sessionId:transfer.sessionId,direction:transfer.direction,source:transfer.source,destinationDir:parentPath(transfer.destination,transfer.direction==='upload'?'remote':'local'),mode:transfer.mode||'direct',resume:transfer.mode!=='archive'});
+      if (transfer.direction === 'server') {
+        await queueServerTransfer(saved as ServerTransferRequest || {
+          sessionId: transfer.sessionId, targetSessionId: transfer.targetSessionId!, source: transfer.source,
+          destinationDir: transfer.destinationDir ?? parentPath(transfer.destination, 'remote'), route: 'auto',
+        });
+      } else {
+        await queueTransfer(saved as TransferRequest || {
+          sessionId: transfer.sessionId, direction: transfer.direction, source: transfer.source,
+          destinationDir: transfer.destinationDir ?? parentPath(transfer.destination, transfer.direction === 'upload' ? 'remote' : 'local'),
+          mode: transfer.mode || 'direct', resume: transfer.mode !== 'archive',
+        });
+      }
     }catch(error){notify(errorText(error),true);}
   };
   const receiveDrop = (side: Side, event: React.DragEvent) => { if (!remoteConnected) return; const data = event.dataTransfer.getData(dragMime); if (data) { try { const payload = JSON.parse(data) as { side: Side; paths: string[]; sessionId?: string }; if (payload.side === side) return; if (!['local', 'remote'].includes(payload.side) || !Array.isArray(payload.paths)) return; startTransfer(payload.side, payload.paths, payload.side === 'remote' ? payload.sessionId : undefined); } catch { notify('无法读取拖动的文件。', true); } } else if (side === 'remote') { const paths = Array.from(event.dataTransfer.files).map(file => api.pathForFile(file)).filter(Boolean); if (paths.length) void startTransfer('local', paths); } };
@@ -339,7 +446,7 @@ export default function App() {
   const toggleFollow = () => { const id = remoteSessionRef.current; if (!id || !remoteConnected) return; const enabled = !followingRef.current[id]; followingRef.current = {...followingRef.current, [id]: enabled}; setFollowing(followingRef.current); setFollowStatus(previous => ({...previous, [id]: enabled ? '正在获取终端目录…' : ''})); };
   useEffect(() => {
     const sessionId = activeSsh?.id;
-    if (!sessionId || !remoteConnected || !following[sessionId] || !filesVisible || zen) return;
+    if (!sessionId || !remoteConnected || !following[sessionId] || !showFiles) return;
     let cancelled = false, timer: ReturnType<typeof setTimeout>, retryDelay = 2000;
     const poll = async () => {
       try {
@@ -359,22 +466,12 @@ export default function App() {
       } finally { if (!cancelled) timer = setTimeout(() => void poll(), retryDelay); }
     };
     void poll(); return () => { cancelled = true; clearTimeout(timer); };
-  }, [activeSsh?.id, remoteConnected, following[activeSsh?.id || ''], filesVisible, zen, loadFiles, notify]);
-  const resizeFiles = (e: React.PointerEvent) => { e.preventDefault(); const startY = e.clientY, startHeight = document.getElementById('file-manager')?.getBoundingClientRect().height || filesHeight; const move = (event: PointerEvent) => setFilesHeight(Math.min(window.innerHeight - 190, Math.max(queueCollapsed ? 260 : 340, startHeight + startY - event.clientY))); const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); document.body.style.cursor = ''; document.body.style.userSelect = ''; }; document.body.style.cursor = 'row-resize'; document.body.style.userSelect = 'none'; window.addEventListener('pointermove', move); window.addEventListener('pointerup', stop); };
-  const clampQueueHeight = (height: number) => Math.max(70, Math.min(height, (document.getElementById('file-manager')?.clientHeight || 340) - 158));
-  const resizeQueue = (event: React.PointerEvent) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const startY = event.clientY, startHeight = document.querySelector('.transfer-area')?.getBoundingClientRect().height || queueHeight;
-    const move = (next: PointerEvent) => setQueueHeight(clampQueueHeight(startHeight + startY - next.clientY));
-    const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); window.removeEventListener('pointercancel', stop); window.removeEventListener('blur', stop); document.body.style.cursor = ''; document.body.style.userSelect = ''; };
-    document.body.style.cursor = 'row-resize'; document.body.style.userSelect = 'none';
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', stop); window.addEventListener('pointercancel', stop); window.addEventListener('blur', stop);
-  };
+  }, [activeSsh?.id, remoteConnected, following[activeSsh?.id || ''], showFiles, loadFiles, notify]);
+  const resizeFiles = (e: React.PointerEvent) => { e.preventDefault(); const startY = e.clientY, startHeight = document.getElementById('file-manager')?.getBoundingClientRect().height || filesHeight; const move = (event: PointerEvent) => setFilesHeight(Math.min(window.innerHeight - 190, Math.max(260, startHeight + startY - event.clientY))); const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); document.body.style.cursor = ''; document.body.style.userSelect = ''; }; document.body.style.cursor = 'row-resize'; document.body.style.userSelect = 'none'; window.addEventListener('pointermove', move); window.addEventListener('pointerup', stop); };
   const activeTransfers = transfers.filter(transfer => activeTransferStates.includes(transfer.state));
   const showConnectionMenu = (event: React.MouseEvent, profile: HostProfile, source: 'sidebar' | 'history' | 'tab' = 'sidebar', sessionId?: string) => { event.preventDefault(); event.stopPropagation(); setContext(null); setConnectionMenu({x:event.clientX,y:event.clientY,profile:manager.catalog.find(item => item.id === profile.id) || profile,source,sessionId,targetTabId:!active && event.currentTarget.closest('.connection-home') ? activeId : undefined}); };
   const showConnection = (profile?: HostProfile, targetTabId?: string) => { setConnectionError(''); setQuickType('ssh'); setConnection({ profile, tabId: targetTabId || (!active && tabs.includes(activeId) ? activeId : undefined) }); };
-  return <div className={`app-shell${zen ? ' zen' : ''}${terminalHeaderVisible ? '' : ' terminal-header-hidden'}`}>
+  return <div className={`app-shell${zen ? ' zen' : ''}${terminalHeaderVisible || viewingTransfers ? '' : ' terminal-header-hidden'}`}>
     <ConnectionSidebar profiles={profiles} groups={groups} sessions={sessions} activeId={activeId} closed={closed} collapsed={sidebarCollapsed}
       onConnect={profile => void manager.direct(profile)} onContextMenu={showConnectionMenu}
       onGroupMenuOpen={() => { setConnectionMenu(null); setContext(null); }}
@@ -387,20 +484,42 @@ export default function App() {
       onBatchDelete={items => { setCatalogError(''); setDeleteTarget({profiles:items}); }}
       onToggle={() => setSidebarCollapsed(value => !value)} onQuickConnect={() => showConnection()}
       toggleShortcut={shortcutLabel(settings.shortcuts.sidebar)} connectShortcut={shortcutLabel(settings.shortcuts.connect)} />
-    <main className="workspace"><header className="titlebar" aria-label="终端标题栏"><span className="workspace-title">{active ? sessionName(active) : '工作空间'}</span>{active && <span className="breadcrumb">{sessionAddress(active)}</span>}<span className="toolbar-spacer" /><span className={`connection-state ${connected ? 'connected' : connecting ? 'connecting' : ''}`}><i />{isPreview ? '浏览器演示 · 无真实连接' : connected ? (active && isLocalSession(active) ? '运行中' : '已连接') : connecting ? '连接中' : active ? (isLocalSession(active) ? '已退出' : '已断开') : '就绪'}</span><span className="toolbar-divider" /><button type="button" className={`files-toggle${filesVisible && !zen ? ' active' : ''}${settings.filesToggleIconOnly ? ' icon-only' : ''}`} aria-label={filesVisible && !zen ? '收起文件管理' : '展开文件管理'} aria-expanded={filesVisible && !zen} aria-controls="file-manager" title={`${filesVisible && !zen ? '收起文件管理' : '展开文件管理'} · ${shortcutLabel(settings.shortcuts.files)}${activeTransfers.length ? ` · ${activeTransfers.length} 个传输任务进行中` : ''}`} onClick={toggleFiles}><PanelBottom size={15} strokeWidth={1.7} /><span className="files-toggle-label">{filesVisible && !zen ? '收起文件管理' : '展开文件管理'}</span>{activeTransfers.length > 0 && <span className="files-transfer-count" aria-label={`${activeTransfers.length} 个传输任务进行中`}>{activeTransfers.length}</span>}</button><IconButton title={`${commandsVisible && !zen ? '收起命令库' : '展开命令库'} · ${shortcutLabel(settings.shortcuts.commands)}`} active={commandsVisible && !zen} onClick={toggleCommands}><SquareTerminal size={16} /></IconButton><button type="button" className="icon-button theme-toggle" aria-label={settings.theme === 'dark' ? '切换为白色主题' : '切换为黑色主题'} title={settings.theme === 'dark' ? '切换为白色主题' : '切换为黑色主题'} disabled={themeSaving} onClick={() => void toggleTheme()}>{settings.theme === 'dark' ? <Sun size={16} strokeWidth={1.7} /> : <Moon size={16} strokeWidth={1.7} />}</button><IconButton title={aiVisible ? "收起 AI 活动" : "展开 AI 活动"} active={aiVisible} onClick={() => setAiVisible(value => !value)}><span aria-hidden="true">AI</span></IconButton><IconButton title="设置" onClick={() => (setSettingsPage(undefined), setSettingsOpen(true))}>⚙</IconButton>{!isPreview && <div className="window-controls"><button type="button" title="最小化" aria-label="最小化窗口" onClick={() => api.minimize()}><Minus size={14} strokeWidth={1.3} /></button><button type="button" title={`最大化 / 还原${settings.shortcuts.maximize ? ` · ${shortcutLabel(settings.shortcuts.maximize)}` : ''}`} aria-label="最大化或还原窗口" onClick={() => api.maximize()}><Square size={12} strokeWidth={1.2} /></button><button type="button" className="window-close" title="关闭窗口" aria-label="关闭窗口" onClick={() => api.closeWindow()}><X size={16} strokeWidth={1.3} /></button></div>}</header>
+    <main className="workspace"><header className="titlebar" aria-label="终端标题栏"><span className="workspace-title">{viewingTransfers ? '传输管理' : active ? sessionName(active) : '工作空间'}</span>{active && <span className="breadcrumb">{sessionAddress(active)}</span>}<span className="toolbar-spacer" />{!viewingTransfers && <span className={`connection-state ${connected ? 'connected' : connecting ? 'connecting' : ''}`}><i />{isPreview ? '浏览器演示 · 无真实连接' : connected ? (active && isLocalSession(active) ? '运行中' : '已连接') : connecting ? '连接中' : active ? (isLocalSession(active) ? '已退出' : '已断开') : '就绪'}</span>}<span className="toolbar-divider" />
+      <button type="button" className={`files-toggle${showFiles ? ' active' : ''}${settings.filesToggleIconOnly ? ' icon-only' : ''}`} aria-label={showFiles ? '收起文件管理' : '展开文件管理'} aria-expanded={showFiles} aria-controls="file-manager" title={`${showFiles ? '收起文件管理' : '展开文件管理'} · ${shortcutLabel(settings.shortcuts.files)}`} onClick={toggleFiles}><PanelBottom size={15} strokeWidth={1.7} /><span className="files-toggle-label">{showFiles ? '收起文件管理' : '展开文件管理'}</span></button>
+      <button type="button" className={`icon-button transfer-launch${viewingTransfers ? ' active' : ''}`}
+        aria-label="传输管理" aria-pressed={viewingTransfers} onClick={() => openTransfers()}
+        title={activeTransfers.length ? `传输管理 · ${activeTransfers.length} 个传输任务进行中` : '传输管理'}>
+        <ArrowUpDown size={16} strokeWidth={1.7} />
+        {activeTransfers.length > 0 && <span className="transfer-count" aria-label={`${activeTransfers.length} 个传输任务进行中`}>{activeTransfers.length}</span>}
+      </button>
+      <IconButton title={`${commandsVisible && !zen ? '收起命令库' : '展开命令库'} · ${shortcutLabel(settings.shortcuts.commands)}`} active={commandsVisible && !zen} onClick={toggleCommands}><SquareTerminal size={16} /></IconButton><button type="button" className="icon-button theme-toggle" aria-label={settings.theme === 'dark' ? '切换为白色主题' : '切换为黑色主题'} title={settings.theme === 'dark' ? '切换为白色主题' : '切换为黑色主题'} disabled={themeSaving} onClick={() => void toggleTheme()}>{settings.theme === 'dark' ? <Sun size={16} strokeWidth={1.7} /> : <Moon size={16} strokeWidth={1.7} />}</button><IconButton title="设置" onClick={() => (setSettingsPage(undefined), setSettingsOpen(true))}>⚙</IconButton>{!isPreview && <div className="window-controls"><button type="button" title="最小化" aria-label="最小化窗口" onClick={() => api.minimize()}><Minus size={14} strokeWidth={1.3} /></button><button type="button" title={`最大化 / 还原${settings.shortcuts.maximize ? ` · ${shortcutLabel(settings.shortcuts.maximize)}` : ''}`} aria-label="最大化或还原窗口" onClick={() => api.maximize()}><Square size={12} strokeWidth={1.2} /></button><button type="button" className="window-close" title="关闭窗口" aria-label="关闭窗口" onClick={() => api.closeWindow()}><X size={16} strokeWidth={1.3} /></button></div>}</header>
     <div className="workspace-body"><div className="workspace-content"><div className="tabbar" role="tablist" aria-label="终端标签">{tabs.map(tabId => {
       const session = sessions.find(item => (item.tabId || item.id) === tabId);
       const selected = activeTabId === tabId;
       return <div role="tab" tabIndex={0} aria-selected={selected} key={tabId} data-workspace-tab={tabId} data-tab-kind={session ? 'terminal' : 'home'} className={`terminal-tab${selected ? ' active' : ''}`} onContextMenu={event => { if (session && isSshSession(session)) showConnectionMenu(event,session.profile,'tab',session.id); }} onClick={() => setActiveId(session?.id || tabId)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setActiveId(session?.id || tabId); } }}>
         <span aria-hidden="true" style={{ color: !session || closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }}>{session ? '●' : '○'}</span><span>{session ? sessionName(session) : '新标签页'}</span><button className="tab-close" title="关闭标签页" aria-label={`关闭${session ? sessionName(session) : '新标签页'}`} onClick={event => { event.stopPropagation(); closeTab(tabId); }} onKeyDown={event => event.stopPropagation()}>×</button>
       </div>;
-    })}<IconButton title="新建标签页" onClick={openNewTab}>+</IconButton></div>
-    <section className="terminal-region" ref={terminalRegion}>{sessions.map(session => <div className={`terminal-instance${session.id !== activeId ? ' hidden' : ''}`} key={session.tabId || session.id} data-terminal-session={session.id} data-session-kind={session.kind || 'ssh'} data-active={session.id === activeId} style={{background:terminalBackground(settings.theme,settings.terminalPalette)}}><TerminalView session={session} settings={settings} active={session.id === activeId} disconnected={!!closed[session.id]} reconnecting={!!(isLocalSession(session) ? localManager.pending : manager.pending)[session.tabId || session.id]} reconnectError={(isLocalSession(session) ? localManager.errors : manager.reconnectErrors)[session.tabId || session.id]} onReconnect={() => void reopenSession(session)} onCancelReconnect={() => isLocalSession(session) ? localManager.cancel(session.tabId || session.id) : void manager.cancel(session.tabId || session.id)} onSudoPassword={isSshSession(session) ? () => void manager.sudo(session) : undefined} onCommandSender={registerCommandSender} onFontSizeChange={size => { const next = { ...settings, fontSize: size }; setSettings(next); void api.saveSettings(next).catch(e => notify(errorText(e), true)); }} /></div>)}{!active && <><ConnectionHome key={activeId} onContextMenu={(event, profile) => showConnectionMenu(event, profile, 'history')} history={history} showHistory={settings.showConnectionHistory} connectShortcut={shortcutLabel(settings.shortcuts.connect)} onCreate={() => showConnection()} onPick={profile => void manager.direct(profile, true, activeId)} />{initialError && <div className="form-error">{initialError}</div>}</>}</section><button className="zen-exit" onClick={() => setZen(false)}>退出专注模式 · {shortcutLabel(settings.shortcuts.zen)}</button>
-    <><div className="splitter" hidden={!filesVisible} role="separator" aria-label="调整文件管理高度" aria-orientation="horizontal" onPointerDown={resizeFiles} /><section id="file-manager" className="files-area" hidden={!filesVisible} style={{ height: filesHeight }}><div className="files-section-bar"><span>文件管理</span><span className="muted">{active && isLocalSession(active) ? '本地文件' : '本地 ⇄ 远程'}</span><span className="toolbar-spacer" /><button type="button" className="files-collapse" title="收起文件管理" aria-label="收起文件管理" onClick={() => setFilesVisible(false)}><ChevronDown size={14} /><span>收起</span></button></div><div className="dual-files">{(['local', 'remote'] as const).map(side => <FilePane key={side} side={side} sessionId={activeId} listing={side === 'local' ? local : remote} loading={loading[side]} error={fileErrors[side]} selected={selection[side]} connected={side === 'local' || remoteConnected} unavailableMessage={side === 'remote' && active && isLocalSession(active) ? '本地终端不使用远程文件。连接 SSH 服务器后可浏览远程目录。' : undefined} load={path => navigateFiles(side, path)} refresh={() => void loadFiles(side, listingsRef.current[side].path)} select={paths => setSelection(prev => ({ ...prev, [side]: paths }))} context={(event, entry) => showFileMenu(event, side, entry)} following={!!following[activeId]} toggleFollow={toggleFollow} followStatus={followStatus[activeId]} open={entry => openFile(side, entry)} drop={event => receiveDrop(side, event)} chooseFolder={async () => { try { const [path] = await api.chooseFiles({ directory: true, title: '选择本地目录' }); if (path) void loadFiles('local', path); } catch (e) { notify(errorText(e), true); } }} chooseUpload={() => void chooseUpload()} />)}</div><div className="queue-splitter" hidden={queueCollapsed} role="separator" aria-label="调整传输队列高度" aria-orientation="horizontal" tabIndex={0} title="拖动调整传输队列高度" onPointerDown={resizeQueue} onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); const height = document.querySelector(".transfer-area")?.getBoundingClientRect().height || queueHeight; setQueueHeight(clampQueueHeight(height + (event.key === "ArrowUp" ? 20 : -20))); } }} /><section className={`transfer-area${queueCollapsed ? ' queue-collapsed' : ''}`} style={queueCollapsed ? undefined : {height: queueHeight}}><div className="transfer-header"><span>传输队列</span><span className="badge">{activeTransfers.length}</span><span className="muted">{activeTransfers.length ? '传输中' : '空闲'}</span><span className="toolbar-spacer" /><button className="text-button" style={{ fontSize: 10 }} onClick={clearFinishedTransfers}>清除已完成</button><button type="button" className="transfer-toggle" title={queueCollapsed ? '展开传输队列' : '收起传输队列'} aria-label={queueCollapsed ? '展开传输队列' : '收起传输队列'} aria-expanded={!queueCollapsed} aria-controls="transfer-queue-body" onClick={() => setQueueCollapsed(value => !value)}>{queueCollapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}<span>{queueCollapsed ? '展开' : '收起'}</span></button></div><div id="transfer-queue-body" className="transfer-list" hidden={queueCollapsed}>{transfers.length === 0 ? <div className="transfer-empty">拖动文件到另一栏，或右键选择上传 / 下载。传输任务在这里显示。</div> : transfers.map(transfer => <TransferRow key={transfer.id} transfer={transfer} cancel={() => void controlTransfer(transfer.id)} retry={() => void retryTransfer(transfer)} busy={busyTransfers.includes(transfer.id)} context={event => showTransferMenu(event, transfer.id)} />)}</div></section></section></>
+    })}
+      {transferTab && <div id="transfer-tab" role="tab" tabIndex={0} data-tab-kind="transfers" data-workspace-tab={transferTabId}
+        aria-selected={viewingTransfers} aria-controls="transfer-workspace" className={`terminal-tab${viewingTransfers ? ' active' : ''}`}
+        onClick={() => openTransfers()} onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openTransfers(); }
+        }}>
+        <ArrowUpDown size={14} /><span>传输管理</span>
+        <button className="tab-close" title="关闭传输管理" aria-label="关闭传输管理"
+          onClick={event => { event.stopPropagation(); closeTransfers(); }} onKeyDown={event => event.stopPropagation()}>×</button>
+      </div>}
+      <IconButton title="新建标签页" onClick={openNewTab}>+</IconButton>
+    </div>
+    {transferTab && <TransferWorkspace transfers={transfers} busyIds={busyTransfers} active={viewingTransfers}
+      focusRequest={transferTab.focusRequest} cancel={controlTransfer} retry={retryTransfer} context={showTransferMenu}
+      clearFinished={clearFinishedTransfers} />}
+    <section className="terminal-region" ref={terminalRegion} hidden={viewingTransfers}>{sessions.map(session => <div className={`terminal-instance${session.id !== activeId ? ' hidden' : ''}`} key={session.tabId || session.id} data-terminal-session={session.id} data-session-kind={session.kind || 'ssh'} data-active={session.id === activeId} style={{background:terminalBackground(settings.theme,settings.terminalPalette)}}><TerminalView session={session} settings={settings} active={session.id === activeId} disconnected={!!closed[session.id]} reconnecting={!!(isLocalSession(session) ? localManager.pending : manager.pending)[session.tabId || session.id]} reconnectError={(isLocalSession(session) ? localManager.errors : manager.reconnectErrors)[session.tabId || session.id]} onReconnect={() => void reopenSession(session)} onCancelReconnect={() => isLocalSession(session) ? localManager.cancel(session.tabId || session.id) : void manager.cancel(session.tabId || session.id)} onSudoPassword={isSshSession(session) ? () => void manager.sudo(session) : undefined} onCommandSender={registerCommandSender} onFontSizeChange={size => { const next = { ...settings, fontSize: size }; setSettings(next); void api.saveSettings(next).catch(e => notify(errorText(e), true)); }} /></div>)}{!active && !viewingTransfers && <><ConnectionHome key={activeId} onContextMenu={(event, profile) => showConnectionMenu(event, profile, 'history')} history={history} showHistory={settings.showConnectionHistory} connectShortcut={shortcutLabel(settings.shortcuts.connect)} onCreate={() => showConnection()} onPick={profile => void manager.direct(profile, true, activeId)} />{initialError && <div className="form-error">{initialError}</div>}</>}</section><button className="zen-exit" onClick={() => setZen(false)}>退出专注模式 · {shortcutLabel(settings.shortcuts.zen)}</button>
+    <><div className="splitter" hidden={!showFiles} role="separator" aria-label="调整文件管理高度" aria-orientation="horizontal" onPointerDown={resizeFiles} /><section id="file-manager" className="files-area" hidden={!showFiles} style={{ height: filesHeight }}><div className="files-section-bar"><span>文件管理</span><span className="muted">{fileSession && isLocalSession(fileSession) ? '本地文件' : '本地 ⇄ 远程'}</span><span className="toolbar-spacer" /><button type="button" className="files-collapse" title="收起文件管理" aria-label="收起文件管理" onClick={() => setFilesVisible(false)}><ChevronDown size={14} /><span>收起</span></button></div><div className="dual-files">{(['local', 'remote'] as const).map(side => <FilePane key={side} side={side} sessionId={fileSessionId} listing={side === 'local' ? local : remote} loading={loading[side]} error={fileErrors[side]} selected={selection[side]} connected={side === 'local' || remoteConnected} unavailableMessage={side === 'remote' && fileSession && isLocalSession(fileSession) ? '本地终端不使用远程文件。连接 SSH 服务器后可浏览远程目录。' : undefined} load={path => navigateFiles(side, path)} refresh={() => void loadFiles(side, listingsRef.current[side].path)} select={paths => setSelection(prev => ({ ...prev, [side]: paths }))} context={(event, entry) => showFileMenu(event, side, entry)} following={!!following[fileSessionId]} toggleFollow={toggleFollow} followStatus={followStatus[fileSessionId]} open={entry => openFile(side, entry)} drop={event => receiveDrop(side, event)} chooseFolder={async () => { try { const [path] = await api.chooseFiles({ directory: true, title: '选择本地目录' }); if (path) void loadFiles('local', path); } catch (e) { notify(errorText(e), true); } }} chooseUpload={() => void chooseUpload()} />)}</div></section></>
     </div><div id="command-library-dock" className="commands-dock" hidden={!commandsVisible}>
       {commandLoadError && <div className="command-load-error" role="alert"><span>{commandLoadError}</span><button className="text-button" onClick={() => void refreshCommands().catch(() => {})}>重新加载</button></div>}
       <CommandSidebar scopeConnectionId={activeSsh && manager.catalog.some(profile => profile.id === activeSsh.profile.id && !sameConnection(profile,activeSsh.profile)) ? '' : undefined} library={commandLibrary} connections={manager.catalog} activeSession={active} connected={connected} onRefresh={refreshCommands} onSend={sendSavedCommand} onClose={() => setCommandsVisible(false)} onModalChange={setCommandModalOpen} />
-    </div><AiActivityPanel visible={aiVisible} onOpen={openAi} onClose={() => setAiVisible(false)} onTransfer={openAiTransfer} /></div><footer className="statusbar"><span className="status-product">GooeShell</span><span className="status-note">{active ? closed[active.id] || sessionAddress(active) : isPreview ? '浏览器演示 · 未连接服务器' : '就绪'} </span>{active && (closed[active.id] || isSshSession(active)) && <button onClick={() => closed[active.id] ? void reopenSession(active) : isSshSession(active) && showConnection(manager.catalog.find(profile => profile.id === active.profile.id) || active.profile)}>{closed[active.id] ? (isLocalSession(active) ? '重新打开' : '重新连接') : '连接设置'}</button>}{externalEdits.length > 0 && <button onClick={() => setExternalOpen(true)}>外部编辑 {externalEdits.length}{externalEdits.some(item => item.state === 'conflict' || item.state === 'error' || item.state === 'paused') ? ' · 待处理' : ''}</button>}<span className="status-right">{active ? sessionEncoding(active).toUpperCase() : 'UTF-8'}　·　{settings.fontSize}px　·　{version}</span></footer></main>
+    </div></div><footer className="statusbar"><span className="status-product">GooeShell</span><span className="status-note">{viewingTransfers ? `进行中 ${activeTransfers.length} · 共 ${transfers.length} 项` : active ? closed[active.id] || sessionAddress(active) : isPreview ? '浏览器演示 · 未连接服务器' : '就绪'} </span>{active && (closed[active.id] || isSshSession(active)) && <button onClick={() => closed[active.id] ? void reopenSession(active) : isSshSession(active) && showConnection(manager.catalog.find(profile => profile.id === active.profile.id) || active.profile)}>{closed[active.id] ? (isLocalSession(active) ? '重新打开' : '重新连接') : '连接设置'}</button>}{externalEdits.length > 0 && <button onClick={() => setExternalOpen(true)}>外部编辑 {externalEdits.length}{externalEdits.some(item => item.state === 'conflict' || item.state === 'error' || item.state === 'paused') ? ' · 待处理' : ''}</button>}<span className="status-right">{!viewingTransfers && <>{active ? sessionEncoding(active).toUpperCase() : 'UTF-8'}　·　{settings.fontSize}px　·　</>}{version}</span></footer></main>
     {!active && localManager.pending[activeId] && !connection && <div className="connection-pending" role="status"><span>正在打开本地终端…</span><button className="button small secondary" onClick={() => localManager.cancel(activeId)}>取消打开</button></div>}
     {connection && <ConnectionDialog key={`${connection.profile?.id || 'new'}:${connection.profile?.auth || 'password'}:${connection.profile?.privateKeyPath || ''}`} saved={profiles.some(profile => profile.id === connection.profile?.id)} groups={groups} hostKeyPreferences={hostKeyPreferences} profile={connection.profile} busy={connecting} error={connectionError}
       connectionType={quickType} onConnectionTypeChange={!connection.profile ? setQuickType : undefined} localTerminalBusy={Object.values(localManager.pending).some(Boolean)}

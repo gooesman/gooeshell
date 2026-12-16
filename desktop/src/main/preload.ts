@@ -2,7 +2,6 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { DesktopApi, AppEvent } from '../shared/types';
 const call = (method:string,...args:unknown[]) => ipcRenderer.invoke('gooeshell:call',method,args);
 const api: DesktopApi = {
-  readAiView:r=>call('readAiView',r),
   checkUpdate:()=>call('checkUpdate'),downloadUpdate:name=>call('downloadUpdate',name),cancelUpdate:()=>call('cancelUpdate'),installUpdate:()=>call('installUpdate'),
   backupContents:()=>call('backupContents'),exportConfig:r=>call('exportConfig',r),chooseConfig:()=>call('chooseConfig'),discardConfigPreview:()=>call('discardConfigPreview'),previewConfig:passphrase=>call('previewConfig',passphrase),importConfig:options=>call('importConfig',options),
   mcpStatus:()=>call('mcpStatus'),setMcpEnabled:enabled=>call('setMcpEnabled',enabled),

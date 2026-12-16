@@ -51,6 +51,7 @@ async function blankClick(side, button = 'left') {
 async function blankContext(side) { await blankClick(side, 'right'); }
 async function createFromMenu(side, label) { await blankContext(side); await click(label, '.context-menu'); }
 const transferRow = id => `.transfer-row[data-transfer-id=${JSON.stringify(id)}]`;
+const oneTransferActive = () => evaluate(visible('[aria-label="传输管理"] [aria-label="1 个传输任务进行中"]'));
 async function addTransfer(id, state = 'transferring') {
   await evaluate(`(() => { const transfer = { ...${fixture}.transfers[0], id: ${JSON.stringify(id)}, name: ${JSON.stringify(id)}, state: ${JSON.stringify(state)}, mode: 'direct', done: 1024, total: 11264, bytesPerSecond: 1024 }; ${fixture}.transfers.push(transfer); ${fixture}.emit({ type: 'transfer', transfer: { ...transfer } }); })()`);
   await until(() => evaluate(visible(transferRow(id))), 'transfer row ' + id);
@@ -325,6 +326,9 @@ async function run() {
   await click('开始下载', '.transfer-dialog'); await noDialog();
   const ordinary = (await mutationCalls('transfer')).at(-1).request;
   assert.deepEqual(ordinary, { sessionId: sessionA, direction: 'download', source: '/home/a/renamed.txt', destinationDir: downloadDir, mode: 'direct', resume: true });
+  assert.equal(await evaluate(visible('#file-manager')), true, 'a new download leaves the current file manager visible');
+  assert.equal(await evaluate(visible('.transfer-area')), false);
+  assert.equal(await oneTransferActive(), true);
   await host('A'); await pathIs('/home/a');
   result.checks.downloadDirectoryPickerKeepsTarget = true;
   result.checks.ordinaryTransferRemainsAvailable = true;
@@ -384,9 +388,25 @@ async function run() {
   for (const id of queuedIds) await evaluate(`${fixture}.transferState(${JSON.stringify(id)}, 'completed', 100, 100)`);
   const archiveId = queuedIds[1];
   await evaluate(`${fixture}.transferState(${JSON.stringify(archiveId)}, 'packing', 25, 100)`);
+  assert.equal(await activeSession(), sessionA);
+  assert.equal(await evaluate(visible('.transfer-area')), false);
+  await click('传输管理');
   await until(() => evaluate(`document.querySelector('.transfer-status.packing')?.textContent === '打包压缩中'`), 'packing state');
-  assert.equal(await evaluate(`document.querySelector('.transfer-header .badge').textContent`), '1');
-  assert.equal(await evaluate(`document.querySelector('.transfer-status.packing').parentElement.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')`), '25');
+  assert.equal(await oneTransferActive(), true);
+  await click('进行中', '.transfer-area');
+  assert.equal(await evaluate(`document.querySelectorAll('.transfer-row').length`), 1);
+  assert.equal(await evaluate(visible(transferRow(archiveId))), true);
+  await click('已完成', '.transfer-area');
+  assert.equal(await evaluate(visible(transferRow(archiveId))), false);
+  assert.equal(await evaluate(`document.querySelectorAll('.transfer-row').length`), queuedIds.length - 1);
+  await evaluate(`(() => {
+    const transfer = ${fixture}.transfers.find(item => item.id === ${JSON.stringify(archiveId)});
+    ${fixture}.emit({type: 'aiShow', view: {kind: 'transfer', transferId: transfer.id}, transfer: {...transfer}});
+  })()`);
+  await until(() => evaluate(`document.activeElement?.dataset.transferId === ${JSON.stringify(archiveId)}`), 'AI reveals the transfer hidden by the filter');
+  assert.equal(await evaluate(`document.querySelector('.transfer-area [aria-label="全部"]').getAttribute('aria-pressed')`), 'true');
+  result.checks.transferFiltersAndAiTarget = true;
+  assert.equal(await evaluate(`document.querySelector('${transferRow(archiveId)} [role="progressbar"]').getAttribute('aria-valuenow')`), '25');
   await click('取消传输', '.transfer-row:has(.transfer-status.packing)');
   assert.equal((await mutationCalls('cancelTransfer')).at(-1).request.id, archiveId);
   await click('重新打包传输', '.transfer-row:has(.transfer-status.cancelled)');
@@ -395,8 +415,8 @@ async function run() {
   const retryId = await evaluate(`${fixture}.transfers.at(-1).id`);
   await evaluate(`${fixture}.transferState(${JSON.stringify(retryId)}, 'extracting')`);
   await until(() => evaluate(`document.querySelector('.transfer-status.extracting')?.textContent === '自动解压中'`), 'extracting state');
-  assert.equal(await evaluate(`document.querySelector('.transfer-header .badge').textContent`), '1');
-  assert.equal(await evaluate(`document.querySelector('.transfer-status.extracting').parentElement.querySelector('[role="progressbar"]').hasAttribute('aria-valuenow')`), false);
+  assert.equal(await oneTransferActive(), true);
+  assert.equal(await evaluate(`document.querySelector('${transferRow(retryId)} [role="progressbar"]').hasAttribute('aria-valuenow')`), false);
   await click('取消传输', '.transfer-row:has(.transfer-status.extracting)');
   assert.equal((await mutationCalls('cancelTransfer')).at(-1).request.id, retryId);
   result.checks.packedStagesCanCancelAndRetry = true;
@@ -408,7 +428,13 @@ async function run() {
   await until(async () => (await metricText('transfer-speed')) === '1.0 KB/s', 'initial live speed');
   assert.match(await metricText('transfer-eta'), /10\s*秒/);
   assert.equal(await evaluate(`(() => { const metrics = document.querySelector(${JSON.stringify(transferRow(metricsId) + ' .transfer-metrics')}); return !!metrics?.querySelector('.transfer-speed') && !!metrics?.querySelector('.transfer-eta'); })()`), true);
+  const stopsBeforeClose = (await mutationCalls('cancelTransfer')).length;
+  await click('关闭传输管理');
+  assert.equal(await activeSession(), sessionA);
+  assert.equal(await evaluate(visible('#file-manager')), true);
   await evaluate(`(() => { const transfer = ${fixture}.transfers.find(item => item.id === ${JSON.stringify(metricsId)}); transfer.bytesPerSecond = 2 * 1024 * 1024; ${fixture}.transferState(transfer.id, 'transferring', 2 * 1024 * 1024, 12 * 1024 * 1024); })()`);
+  assert.equal((await mutationCalls('cancelTransfer')).length, stopsBeforeClose);
+  await click('传输管理');
   await until(async () => (await metricText('transfer-speed')) === '2.0 MB/s', 'updated live speed');
   assert.match(await metricText('transfer-eta'), /5\s*秒/);
   await evaluate(`document.querySelector(${JSON.stringify(transferRow(metricsId))}).scrollIntoView({ block: 'nearest' })`);
@@ -511,7 +537,7 @@ async function run() {
   assert.equal((await mutationCalls('cancelTransfer')).filter(call => call.request.id === rejectedId).length, 2);
   assert.equal((await mutationCalls('removeFile')).length, removesBeforeTaskActions);
   result.checks.failedTaskCancellationKeepsRow = true;
-  await click('收起传输队列');
+  await click('关闭传输管理');
 
   phase = 'per terminal directory tracking';
   await host('A'); await pathIs('/home/a');
@@ -525,13 +551,16 @@ async function run() {
   await fs.writeFile(report+'.server-transfer.png',(await window.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
   await click('开始传输','[aria-label="传输到其他服务器"]');await noDialog();
   assert.deepEqual((await mutationCalls('serverTransfer')).at(-1).request,{sessionId:sessionA,targetSessionId:sessionB,source:'/home/a/created-dir',destinationDir:'/home/b/docs',route:'pull'});
+  assert.equal(await evaluate(visible('#file-manager')), true);
+  assert.equal(await evaluate(visible('.transfer-area')), false);
+  await click('传输管理');
   const serverId=await evaluate(`${fixture}.transfers.at(-1).id`);
   await evaluate(`(()=>{const item=${fixture}.transfers.at(-1);Object.assign(item,{route:'pull',state:'transferring',done:1024,total:11264,bytesPerSecond:1024});${fixture}.emit({type:'transfer',transfer:{...item}});})()`);
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId))})?.textContent.includes('反向拉取')`),'server transfer route');
   assert.match(await evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId))}).textContent`),/1\.0 KB\/s.*10 秒/);
   await context(transferRow(serverId));await click('强制停止','.context-menu');
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId)+' .transfer-status')}).textContent==='已取消'`),'server transfer cancelled');
-  await click('收起传输队列');result.checks.serverTransferUsesExplicitTargetAndQueue=true;
+  await click('关闭传输管理');result.checks.serverTransferUsesExplicitTargetAndQueue=true;
   phase = 'per terminal directory tracking';
   await evaluate(`${fixture}.cwd[${JSON.stringify(sessionA)}] = '/home/a/locked'`); await click('跟随终端目录'); await pathIs('/home/a/locked');
   assert.equal(await evaluate(`document.querySelector('[aria-label="跟随终端目录"]').getAttribute('aria-pressed')`), 'true');
