@@ -11,4 +11,4 @@ export const GOOESHELL_MCP_INSTRUCTIONS = `GooeShell MCP 使用指引
 
 远程文本使用 read_remote_text，再按 revision 通过 edit_remote_text 或 write_remote_text 操作。冲突时重新读取，避免覆盖其他修改。
 
-本机与服务器之间使用 transfer_file。服务器之间优先 transfer_between_servers，数据不经过本机，条件不满足时说明，不擅自改为本机中转。新对话用 list_transfers 找回 transferId。用户想查看传输时调用 show_in_app（kind=transfer，带 transferId）打开传输管理并定位任务。用 read_transfer 区分传输、校验和最终状态。等传输结束用 wait_transfer，避免频繁查询。timedOut=true 表示本次等待超时，传输仍可能继续。stop_transfer 只请求取消，需确认最终状态。`;
+本机与服务器之间使用 transfer_file。服务器之间优先 transfer_between_servers，数据不经过本机，条件不满足时说明，不擅自改为本机中转。新对话用 list_transfers 找回 transferId，核对 origin（mcp 表示 MCP 发起，manual 表示手动发起）。用户想查看传输时调用 show_in_app（kind=transfer，带 transferId）打开传输管理浮层并定位任务。用 read_transfer 区分传输、校验和最终状态。等传输结束用 wait_transfer，避免频繁查询。timedOut=true 表示本次等待超时，传输仍可能继续。stop_transfer 只请求取消，需确认最终状态。`;

@@ -1534,28 +1534,12 @@ kbd {
 .files-area[hidden],.splitter[hidden] {
   display:none
 }
-.files-toggle {
-  display:inline-flex;
-  align-items:center;
-  gap:6px;
-  flex-shrink:0;
-  height:30px;
-  padding:0 9px;
-  border:1px solid var(--border);
-  border-radius:8px;
-  font-size:11px;
-  color:var(--text);
-  background:var(--surface)
-}
-.files-toggle:hover {
-  color:var(--text);
-  background:var(--surface-selected);
-  border-color:var(--border-strong)
-}
-.files-toggle.active {
-  color:var(--text);
-  border-color:var(--border-strong);
-  background:var(--surface-selected)
+.transfer-popover {
+  position: fixed;
+  top: 56px;
+  right: 12px;
+  z-index: 50;
+  -webkit-app-region: no-drag;
 }
 .files-collapse {
   display:inline-flex;
@@ -1850,9 +1834,6 @@ button,input,select,textarea,a,[role=tab],.tabbar,.window-controls {
   width:60px;
   height:60px
 }
-}
-.theme-toggle {
-  border-radius:9px
 }
 .theme-section {
   margin-bottom:24px;

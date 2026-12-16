@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { X, Plus, RefreshCw, ArrowUp, FolderOpen, Upload, PanelBottom, Maximize, Settings2, Server, FileText, ChevronDown, ArrowUpDown, Minus, Square, Sun, Moon, Check, SquareTerminal } from 'lucide-react';
+import { X, Plus, RefreshCw, ArrowUp, FolderOpen, Upload, PanelBottom, Maximize, Settings2, Server, FileText, ChevronDown, ArrowUpDown, Minus, Square, Check, SquareTerminal } from 'lucide-react';
 import { api, isPreview } from './api';
 import { defaultSettings } from '../shared/defaults';
 import { parentPath } from '../shared/file-paths';
@@ -34,8 +34,6 @@ type Toast = { id: number; message: string; error?: boolean };
 type SudoTask = { label: string; run: (elevation: Elevation) => Promise<unknown> };
 type Context = FileTarget & { x: number; y: number; entry?: FileEntry; entries: FileEntry[] };
 type TransferDraft = { sessionId: string; direction: TransferRequest['direction']; sources: string[]; destinationDir: string; connectionName: string };
-const transferTabId = 'transfers';
-type TransferTab = { returnTabId: string; focusRequest?: { id: string } };
 
 const dragMime = 'application/x-gooeshell-files';
 const appIcon = './gooeshell-icon.png';
@@ -89,12 +87,12 @@ export default function App() {
   const [quickType, setQuickType] = useState<'ssh' | 'local'>('ssh');
   const [hostKeyPreferences, setHostKeyPreferences] = useState<HostKeyPreference[]>([]); const [settings, setSettings] = useState<AppSettings>(defaultSettings); const [sessions, setSessions] = useState<SessionInfo[]>([]); const [tabs, setTabs] = useState<string[]>(() => [crypto.randomUUID()]); const [activeId, setActiveId] = useState(() => tabs[0]); const [closed, setClosed] = useState<Record<string, string>>({}); const [version, setVersion] = useState('');
   const [keyPush, setKeyPush] = useState<{ profile: HostProfile; credentials: CredentialUpdate } | null>(null);
-  const [connection, setConnection] = useState<{ profile?: HostProfile; tabId?: string } | null>(null); const [connecting, setConnecting] = useState(false); const [connectionError, setConnectionError] = useState(''); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsPage, setSettingsPage] = useState<string | undefined>(); const [themeSaving, setThemeSaving] = useState(false); const [hostKeys, setHostKeys] = useState<Extract<AppEvent, { type: 'hostKey' }>[]>([]); const hostKey = hostKeys[0] || null;
+  const [connection, setConnection] = useState<{ profile?: HostProfile; tabId?: string } | null>(null); const [connecting, setConnecting] = useState(false); const [connectionError, setConnectionError] = useState(''); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsPage, setSettingsPage] = useState<string | undefined>(); const [hostKeys, setHostKeys] = useState<Extract<AppEvent, { type: 'hostKey' }>[]>([]); const hostKey = hostKeys[0] || null;
   const [filesVisible, setFilesVisible] = useState(false); const [filesHeight, setFilesHeight] = useState(330); const [zen, setZen] = useState(false); const [terminalHeaderVisible, setTerminalHeaderVisible] = useState(true); const [sidebarCollapsed, setSidebarCollapsed] = useState(false); const [toasts, setToasts] = useState<Toast[]>([]); const [sudoTask, setSudoTask] = useState<SudoTask | null>(null); const [context, setContext] = useState<Context | null>(null); const [permissions, setPermissions] = useState<(FileTarget & {entry: FileEntry}) | null>(null);
   const [transfers, setTransfers] = useState<TransferInfo[]>([]);
-  const [transferTab, setTransferTab] = useState<TransferTab | null>(null);
-  const viewingTransfers = activeId === transferTabId;
-  const showFiles = filesVisible && !viewingTransfers && !zen;
+  const [transferPanel, setTransferPanel] = useState<{ focusRequest?: { id: string } } | null>(null);
+  const transferButton = useRef<HTMLButtonElement>(null);
+  const showFiles = filesVisible && !zen;
   const [local, setLocal] = useState<FileListing>({ path: '', entries: [] }); const [remote, setRemote] = useState<FileListing>({ path: '', entries: [] }); const [loading, setLoading] = useState<Record<Side, boolean>>({ local: false, remote: false }); const [fileErrors, setFileErrors] = useState<Record<Side, string>>({ local: '', remote: '' }); const [selection, setSelection] = useState<Record<Side, string[]>>({ local: [], remote: [] });
   const [externalEdits, setExternalEdits] = useState<ExternalEdit[]>([]); const [externalOpen, setExternalOpen] = useState(false);
   const [editor, setEditor] = useState<EditorTarget | null>(null); const [operationDialog, setOperationDialog] = useState<FileAction | null>(null); const [commandOutput, setCommandOutput] = useState<{ title: string; text: string } | null>(null); const [initialError, setInitialError] = useState('');
@@ -123,14 +121,11 @@ export default function App() {
   const connectionCancelled = useRef(false);
   const active = sessions.find(session => session.id === activeId);
   const connected = !!active && !closed[active.id];
-  // The files belong to the last terminal tab even while the transfer page has focus.
-  const returnTabId = transferTab && tabs.includes(transferTab.returnTabId) ? transferTab.returnTabId : tabs.at(-1);
-  const fileSession = viewingTransfers ? sessions.find(session => (session.tabId || session.id) === returnTabId) : active;
-  const fileSessionId = fileSession?.id || (viewingTransfers ? returnTabId : activeId) || '';
-  const activeSsh = fileSession && isSshSession(fileSession) ? fileSession : undefined;
+  const fileSessionId = active?.id || activeId;
+  const activeSsh = active && isSshSession(active) ? active : undefined;
   const remoteConnected = !!activeSsh && !closed[activeSsh.id];
   const activeRef = useRef(''), remoteSessionRef = useRef('');
-  activeRef.current = fileSession?.id || '';
+  activeRef.current = active?.id || '';
   remoteSessionRef.current = remoteConnected ? activeSsh.id : '';
   const sessionsRef = useRef(sessions); sessionsRef.current = sessions;
   const listingsRef = useRef({ local, remote }); listingsRef.current = { local, remote };
@@ -186,29 +181,28 @@ export default function App() {
   }, []);
   const activeTabId = active?.tabId || active?.id || activeId;
   const openTransfers = useCallback((id?: string) => {
-    setZen(false);
     setContext(null);
     setConnectionMenu(null);
     setTransferMenu(null);
-    setTransferTab(previous => ({
-      returnTabId: activeTabId === transferTabId ? previous?.returnTabId || '' : activeTabId,
-      focusRequest: id ? { id } : undefined,
-    }));
-    setActiveId(transferTabId);
-  }, [activeTabId]);
-  const returnToWorkspace = useCallback(() => {
-    if (!returnTabId) { openNewTab(); return; }
-    setActiveId(sessions.find(item => (item.tabId || item.id) === returnTabId)?.id || returnTabId);
-  }, [openNewTab, returnTabId, sessions]);
-  const closeTransfers = () => {
-    if (viewingTransfers) returnToWorkspace();
-    setTransferTab(null);
-  };
-  useLayoutEffect(() => {
-    if (transferTab) document.querySelector('.tabbar [aria-selected="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-  }, [activeTabId, transferTab]);
+    setTransferPanel({ focusRequest: id ? { id } : undefined });
+  }, []);
+  const closeTransfers = useCallback(() => {
+    setTransferMenu(null);
+    setTransferPanel(null);
+  }, []);
   useEffect(() => {
-    if (activeTabId === transferTabId) return;
+    if (!transferPanel) return;
+    const outside = (event: MouseEvent) => {
+      if (event.target instanceof Element && !event.target.closest('.transfer-launch, .transfer-popover, [aria-label="传输任务操作"], .modal-backdrop')) closeTransfers();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', outside, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('click', outside, true);
+    };
+  }, [transferPanel, closeTransfers]);
+  useEffect(() => {
     if (!tabs.length) { openNewTab(); return; }
     if (!tabs.includes(activeTabId)) {
       const next = tabs.at(-1)!;
@@ -219,14 +213,6 @@ export default function App() {
   const [deleteTarget, setDeleteTarget] = useState<{ group?: ConnectionGroup; profile?: HostProfile; profiles?: HostProfile[] } | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(false), [catalogError, setCatalogError] = useState('');
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
-  const toggleTheme = async () => {
-    if (themeSaving) return;
-    const next: AppSettings = { ...settings, theme: settings.theme === 'dark' ? 'light' : 'dark' };
-    setThemeSaving(true);
-    try { await api.saveSettings(next); setSettings(next); }
-    catch (error) { notify(errorText(error), true); }
-    finally { setThemeSaving(false); }
-  };
   const doOperation = useCallback(async (label: string, operation: (elevation: Elevation) => Promise<unknown>, allowElevation = true) => { try { await operation({}); } catch (e) { const message = errorText(e); if (allowElevation && /PERMISSION_DENIED|permission denied|权限不足/i.test(message)) setSudoTask({ label, run: operation }); else notify(message, true); } }, [notify]);
   const loadFiles = useCallback(async (side: Side, path: string, elevation: Elevation = {}, preserveSelection = false) => {
     const sessionId = side === 'remote' ? remoteSessionRef.current : activeRef.current;
@@ -318,28 +304,32 @@ export default function App() {
     if (isPreview) notify('浏览器演示：命令未发送到真实服务器。');
   };
   const toggleFiles = useCallback(() => {
-    if (viewingTransfers) returnToWorkspace();
-    if (zen || viewingTransfers) { setZen(false); setFilesVisible(true); }
+    if (zen) { setZen(false); setFilesVisible(true); }
     else setFilesVisible(value => !value);
-  }, [zen, viewingTransfers, returnToWorkspace]);
+  }, [zen]);
   useEffect(() => {
     const modalOpen = !!(externalOpen || connection || settingsOpen || sudoTask || hostKey || editor || operationDialog || permissions || commandOutput || keyPush || manager.authPrompt || groupDraft || deleteTarget || commandModalOpen);
     const findAction = (combo: string) => { if (!combo) return undefined; const id = Object.entries(settings.shortcuts).find(([, value]) => value && value.toLowerCase() === combo.toLowerCase())?.[0]; return id && ['commands', 'connect', 'settings', 'sidebar', 'terminalHeader', 'previousTab', 'nextTab', 'files', 'maximize', 'fullscreen', 'zen'].includes(id) ? id : undefined; };
     const run = (id: string) => {
+      if (transferPanel) closeTransfers();
       if (id === 'commands') toggleCommands();
       if (id === 'previousTab' || id === 'nextTab') {
-        const order = transferTab ? [...tabs, transferTabId] : tabs;
-        const index = order.indexOf(activeTabId);
-        const next = order[(index + (id === 'previousTab' ? -1 : 1) + order.length) % order.length];
-        if (next === transferTabId) openTransfers();
-        else if (next) setActiveId(sessions.find(session => (session.tabId || session.id) === next)?.id || next);
+        const index = tabs.indexOf(activeTabId);
+        const next = tabs[(index + (id === 'previousTab' ? -1 : 1) + tabs.length) % tabs.length];
+        if (next) setActiveId(sessions.find(session => (session.tabId || session.id) === next)?.id || next);
       }
-      if (id === 'connect') { setConnectionError(''); setQuickType('ssh'); setConnection({ tabId: active || viewingTransfers ? undefined : activeId }); }
-      if (id === 'settings') (setSettingsPage(undefined), setSettingsOpen(true)); if (id === 'sidebar') { if (zen) { setZen(false); setSidebarCollapsed(false); } else setSidebarCollapsed(value => !value); } if (id === 'terminalHeader' && !viewingTransfers) setTerminalHeaderVisible(value => !value); if (id === 'files') toggleFiles(); if (id === 'maximize') api.maximize(); if (id === 'fullscreen') void api.fullscreen().catch(e => notify(errorText(e), true)); if (id === 'zen' && !viewingTransfers) setZen(value => !value);
+      if (id === 'connect') { setConnectionError(''); setQuickType('ssh'); setConnection({ tabId: active ? undefined : activeId }); }
+      if (id === 'settings') (setSettingsPage(undefined), setSettingsOpen(true)); if (id === 'sidebar') { if (zen) { setZen(false); setSidebarCollapsed(false); } else setSidebarCollapsed(value => !value); } if (id === 'terminalHeader') setTerminalHeaderVisible(value => !value); if (id === 'files') toggleFiles(); if (id === 'maximize') api.maximize(); if (id === 'fullscreen') void api.fullscreen().catch(e => notify(errorText(e), true)); if (id === 'zen') setZen(value => !value);
     };
     const withinTerminal = (target: EventTarget | null) => target instanceof Element && !!target.closest('.terminal-region .xterm');
     const keyboard = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || modalOpen || (event.target instanceof Element && event.target.closest('.terminal-paste-dialog'))) return;
+      if (event.key === 'Escape' && transferPanel && !transferMenu) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        closeTransfers();
+        if (document.activeElement?.closest('.transfer-popover')) transferButton.current?.focus();
+        return;
+      }
       // The active multiline queue owns Enter and Ctrl+Enter even when assigned to an app action.
       if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.metaKey && event.target instanceof Element && event.target.closest('.terminal-instance[data-active="true"]')?.querySelector('.terminal-paste-queue')) return;
       const id = findAction(keyCombo(event)); if (!id) return;
@@ -350,7 +340,7 @@ export default function App() {
     const suppressMouseDefault = (event: MouseEvent) => { if (withinTerminal(event.target) && findAction(mouseChord(event))) { event.preventDefault(); event.stopImmediatePropagation(); } };
     const region = terminalRegion.current; window.addEventListener('keydown', keyboard, true); region?.addEventListener('mousedown', mouse, true); region?.addEventListener('contextmenu', suppressMouseDefault, true); region?.addEventListener('auxclick', suppressMouseDefault, true);
     return () => { window.removeEventListener('keydown', keyboard, true); region?.removeEventListener('mousedown', mouse, true); region?.removeEventListener('contextmenu', suppressMouseDefault, true); region?.removeEventListener('auxclick', suppressMouseDefault, true); };
-  }, [settings.shortcuts, externalOpen, connection, settingsOpen, sudoTask, hostKey, editor, operationDialog, permissions, commandOutput, keyPush, manager.authPrompt, groupDraft, deleteTarget, commandModalOpen, toggleCommands, notify, zen, sessions, tabs, activeTabId, activeId, toggleFiles, transferTab, viewingTransfers, openTransfers]);
+  }, [settings.shortcuts, externalOpen, connection, settingsOpen, sudoTask, hostKey, editor, operationDialog, permissions, commandOutput, keyPush, manager.authPrompt, groupDraft, deleteTarget, commandModalOpen, toggleCommands, notify, zen, sessions, tabs, activeTabId, activeId, toggleFiles, transferPanel, transferMenu, closeTransfers]);
   useLayoutEffect(() => {
     const menu = connectionMenuElement.current;
     if (!connectionMenu || !menu) return;
@@ -471,7 +461,7 @@ export default function App() {
   const activeTransfers = transfers.filter(transfer => activeTransferStates.includes(transfer.state));
   const showConnectionMenu = (event: React.MouseEvent, profile: HostProfile, source: 'sidebar' | 'history' | 'tab' = 'sidebar', sessionId?: string) => { event.preventDefault(); event.stopPropagation(); setContext(null); setConnectionMenu({x:event.clientX,y:event.clientY,profile:manager.catalog.find(item => item.id === profile.id) || profile,source,sessionId,targetTabId:!active && event.currentTarget.closest('.connection-home') ? activeId : undefined}); };
   const showConnection = (profile?: HostProfile, targetTabId?: string) => { setConnectionError(''); setQuickType('ssh'); setConnection({ profile, tabId: targetTabId || (!active && tabs.includes(activeId) ? activeId : undefined) }); };
-  return <div className={`app-shell${zen ? ' zen' : ''}${terminalHeaderVisible || viewingTransfers ? '' : ' terminal-header-hidden'}`}>
+  return <div className={`app-shell${zen ? ' zen' : ''}${terminalHeaderVisible ? '' : ' terminal-header-hidden'}`}>
     <ConnectionSidebar profiles={profiles} groups={groups} sessions={sessions} activeId={activeId} closed={closed} collapsed={sidebarCollapsed}
       onConnect={profile => void manager.direct(profile)} onContextMenu={showConnectionMenu}
       onGroupMenuOpen={() => { setConnectionMenu(null); setContext(null); }}
@@ -484,15 +474,16 @@ export default function App() {
       onBatchDelete={items => { setCatalogError(''); setDeleteTarget({profiles:items}); }}
       onToggle={() => setSidebarCollapsed(value => !value)} onQuickConnect={() => showConnection()}
       toggleShortcut={shortcutLabel(settings.shortcuts.sidebar)} connectShortcut={shortcutLabel(settings.shortcuts.connect)} />
-    <main className="workspace"><header className="titlebar" aria-label="终端标题栏"><span className="workspace-title">{viewingTransfers ? '传输管理' : active ? sessionName(active) : '工作空间'}</span>{active && <span className="breadcrumb">{sessionAddress(active)}</span>}<span className="toolbar-spacer" />{!viewingTransfers && <span className={`connection-state ${connected ? 'connected' : connecting ? 'connecting' : ''}`}><i />{isPreview ? '浏览器演示 · 无真实连接' : connected ? (active && isLocalSession(active) ? '运行中' : '已连接') : connecting ? '连接中' : active ? (isLocalSession(active) ? '已退出' : '已断开') : '就绪'}</span>}<span className="toolbar-divider" />
-      <button type="button" className={`files-toggle${showFiles ? ' active' : ''}${settings.filesToggleIconOnly ? ' icon-only' : ''}`} aria-label={showFiles ? '收起文件管理' : '展开文件管理'} aria-expanded={showFiles} aria-controls="file-manager" title={`${showFiles ? '收起文件管理' : '展开文件管理'} · ${shortcutLabel(settings.shortcuts.files)}`} onClick={toggleFiles}><PanelBottom size={15} strokeWidth={1.7} /><span className="files-toggle-label">{showFiles ? '收起文件管理' : '展开文件管理'}</span></button>
-      <button type="button" className={`icon-button transfer-launch${viewingTransfers ? ' active' : ''}`}
-        aria-label="传输管理" aria-pressed={viewingTransfers} onClick={() => openTransfers()}
+    <main className="workspace"><header className="titlebar" aria-label="终端标题栏"><span className="workspace-title">{active ? sessionName(active) : '工作空间'}</span>{active && <span className="breadcrumb">{sessionAddress(active)}</span>}<span className="toolbar-spacer" /><span className={`connection-state ${connected ? 'connected' : connecting ? 'connecting' : ''}`}><i />{isPreview ? '浏览器演示 · 无真实连接' : connected ? (active && isLocalSession(active) ? '运行中' : '已连接') : connecting ? '连接中' : active ? (isLocalSession(active) ? '已退出' : '已断开') : '就绪'}</span><span className="toolbar-divider" />
+      <button type="button" className={`icon-button files-toggle${showFiles ? ' active' : ''}${settings.filesToggleIconOnly ? ' icon-only' : ''}`} aria-label={showFiles ? '收起文件管理' : '展开文件管理'} aria-expanded={showFiles} aria-controls="file-manager" title={`${showFiles ? '收起文件管理' : '展开文件管理'} · ${shortcutLabel(settings.shortcuts.files)}`} onClick={toggleFiles}><PanelBottom size={16} strokeWidth={1.7} /><span className="files-toggle-label">{showFiles ? '收起文件管理' : '展开文件管理'}</span></button>
+      <button ref={transferButton} type="button" className={`icon-button transfer-launch${transferPanel ? ' active' : ''}`}
+        aria-label="传输管理" aria-haspopup="dialog" aria-controls={transferPanel ? 'transfer-workspace' : undefined}
+        aria-expanded={!!transferPanel} onClick={() => transferPanel ? closeTransfers() : openTransfers()}
         title={activeTransfers.length ? `传输管理 · ${activeTransfers.length} 个传输任务进行中` : '传输管理'}>
         <ArrowUpDown size={16} strokeWidth={1.7} />
         {activeTransfers.length > 0 && <span className="transfer-count" aria-label={`${activeTransfers.length} 个传输任务进行中`}>{activeTransfers.length}</span>}
       </button>
-      <IconButton title={`${commandsVisible && !zen ? '收起命令库' : '展开命令库'} · ${shortcutLabel(settings.shortcuts.commands)}`} active={commandsVisible && !zen} onClick={toggleCommands}><SquareTerminal size={16} /></IconButton><button type="button" className="icon-button theme-toggle" aria-label={settings.theme === 'dark' ? '切换为白色主题' : '切换为黑色主题'} title={settings.theme === 'dark' ? '切换为白色主题' : '切换为黑色主题'} disabled={themeSaving} onClick={() => void toggleTheme()}>{settings.theme === 'dark' ? <Sun size={16} strokeWidth={1.7} /> : <Moon size={16} strokeWidth={1.7} />}</button><IconButton title="设置" onClick={() => (setSettingsPage(undefined), setSettingsOpen(true))}>⚙</IconButton>{!isPreview && <div className="window-controls"><button type="button" title="最小化" aria-label="最小化窗口" onClick={() => api.minimize()}><Minus size={14} strokeWidth={1.3} /></button><button type="button" title={`最大化 / 还原${settings.shortcuts.maximize ? ` · ${shortcutLabel(settings.shortcuts.maximize)}` : ''}`} aria-label="最大化或还原窗口" onClick={() => api.maximize()}><Square size={12} strokeWidth={1.2} /></button><button type="button" className="window-close" title="关闭窗口" aria-label="关闭窗口" onClick={() => api.closeWindow()}><X size={16} strokeWidth={1.3} /></button></div>}</header>
+      <IconButton title={`${commandsVisible && !zen ? '收起命令库' : '展开命令库'} · ${shortcutLabel(settings.shortcuts.commands)}`} active={commandsVisible && !zen} onClick={toggleCommands}><SquareTerminal size={16} /></IconButton><IconButton title="设置" onClick={() => (setSettingsPage(undefined), setSettingsOpen(true))}>⚙</IconButton>{!isPreview && <div className="window-controls"><button type="button" title="最小化" aria-label="最小化窗口" onClick={() => api.minimize()}><Minus size={14} strokeWidth={1.3} /></button><button type="button" title={`最大化 / 还原${settings.shortcuts.maximize ? ` · ${shortcutLabel(settings.shortcuts.maximize)}` : ''}`} aria-label="最大化或还原窗口" onClick={() => api.maximize()}><Square size={12} strokeWidth={1.2} /></button><button type="button" className="window-close" title="关闭窗口" aria-label="关闭窗口" onClick={() => api.closeWindow()}><X size={16} strokeWidth={1.3} /></button></div>}</header>
     <div className="workspace-body"><div className="workspace-content"><div className="tabbar" role="tablist" aria-label="终端标签">{tabs.map(tabId => {
       const session = sessions.find(item => (item.tabId || item.id) === tabId);
       const selected = activeTabId === tabId;
@@ -500,26 +491,19 @@ export default function App() {
         <span aria-hidden="true" style={{ color: !session || closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }}>{session ? '●' : '○'}</span><span>{session ? sessionName(session) : '新标签页'}</span><button className="tab-close" title="关闭标签页" aria-label={`关闭${session ? sessionName(session) : '新标签页'}`} onClick={event => { event.stopPropagation(); closeTab(tabId); }} onKeyDown={event => event.stopPropagation()}>×</button>
       </div>;
     })}
-      {transferTab && <div id="transfer-tab" role="tab" tabIndex={0} data-tab-kind="transfers" data-workspace-tab={transferTabId}
-        aria-selected={viewingTransfers} aria-controls="transfer-workspace" className={`terminal-tab${viewingTransfers ? ' active' : ''}`}
-        onClick={() => openTransfers()} onKeyDown={event => {
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openTransfers(); }
-        }}>
-        <ArrowUpDown size={14} /><span>传输管理</span>
-        <button className="tab-close" title="关闭传输管理" aria-label="关闭传输管理"
-          onClick={event => { event.stopPropagation(); closeTransfers(); }} onKeyDown={event => event.stopPropagation()}>×</button>
-      </div>}
       <IconButton title="新建标签页" onClick={openNewTab}>+</IconButton>
     </div>
-    {transferTab && <TransferWorkspace transfers={transfers} busyIds={busyTransfers} active={viewingTransfers}
-      focusRequest={transferTab.focusRequest} cancel={controlTransfer} retry={retryTransfer} context={showTransferMenu}
-      clearFinished={clearFinishedTransfers} />}
-    <section className="terminal-region" ref={terminalRegion} hidden={viewingTransfers}>{sessions.map(session => <div className={`terminal-instance${session.id !== activeId ? ' hidden' : ''}`} key={session.tabId || session.id} data-terminal-session={session.id} data-session-kind={session.kind || 'ssh'} data-active={session.id === activeId} style={{background:terminalBackground(settings.theme,settings.terminalPalette)}}><TerminalView session={session} settings={settings} active={session.id === activeId} disconnected={!!closed[session.id]} reconnecting={!!(isLocalSession(session) ? localManager.pending : manager.pending)[session.tabId || session.id]} reconnectError={(isLocalSession(session) ? localManager.errors : manager.reconnectErrors)[session.tabId || session.id]} onReconnect={() => void reopenSession(session)} onCancelReconnect={() => isLocalSession(session) ? localManager.cancel(session.tabId || session.id) : void manager.cancel(session.tabId || session.id)} onSudoPassword={isSshSession(session) ? () => void manager.sudo(session) : undefined} onCommandSender={registerCommandSender} onFontSizeChange={size => { const next = { ...settings, fontSize: size }; setSettings(next); void api.saveSettings(next).catch(e => notify(errorText(e), true)); }} /></div>)}{!active && !viewingTransfers && <><ConnectionHome key={activeId} onContextMenu={(event, profile) => showConnectionMenu(event, profile, 'history')} history={history} showHistory={settings.showConnectionHistory} connectShortcut={shortcutLabel(settings.shortcuts.connect)} onCreate={() => showConnection()} onPick={profile => void manager.direct(profile, true, activeId)} />{initialError && <div className="form-error">{initialError}</div>}</>}</section><button className="zen-exit" onClick={() => setZen(false)}>退出专注模式 · {shortcutLabel(settings.shortcuts.zen)}</button>
-    <><div className="splitter" hidden={!showFiles} role="separator" aria-label="调整文件管理高度" aria-orientation="horizontal" onPointerDown={resizeFiles} /><section id="file-manager" className="files-area" hidden={!showFiles} style={{ height: filesHeight }}><div className="files-section-bar"><span>文件管理</span><span className="muted">{fileSession && isLocalSession(fileSession) ? '本地文件' : '本地 ⇄ 远程'}</span><span className="toolbar-spacer" /><button type="button" className="files-collapse" title="收起文件管理" aria-label="收起文件管理" onClick={() => setFilesVisible(false)}><ChevronDown size={14} /><span>收起</span></button></div><div className="dual-files">{(['local', 'remote'] as const).map(side => <FilePane key={side} side={side} sessionId={fileSessionId} listing={side === 'local' ? local : remote} loading={loading[side]} error={fileErrors[side]} selected={selection[side]} connected={side === 'local' || remoteConnected} unavailableMessage={side === 'remote' && fileSession && isLocalSession(fileSession) ? '本地终端不使用远程文件。连接 SSH 服务器后可浏览远程目录。' : undefined} load={path => navigateFiles(side, path)} refresh={() => void loadFiles(side, listingsRef.current[side].path)} select={paths => setSelection(prev => ({ ...prev, [side]: paths }))} context={(event, entry) => showFileMenu(event, side, entry)} following={!!following[fileSessionId]} toggleFollow={toggleFollow} followStatus={followStatus[fileSessionId]} open={entry => openFile(side, entry)} drop={event => receiveDrop(side, event)} chooseFolder={async () => { try { const [path] = await api.chooseFiles({ directory: true, title: '选择本地目录' }); if (path) void loadFiles('local', path); } catch (e) { notify(errorText(e), true); } }} chooseUpload={() => void chooseUpload()} />)}</div></section></>
+    {transferPanel && <div className="transfer-popover" role="dialog" aria-label="传输管理">
+      <TransferWorkspace transfers={transfers} busyIds={busyTransfers} onClose={() => { closeTransfers(); transferButton.current?.focus(); }}
+        focusRequest={transferPanel.focusRequest} cancel={controlTransfer} retry={retryTransfer} context={showTransferMenu}
+        clearFinished={clearFinishedTransfers} />
+    </div>}
+    <section className="terminal-region" ref={terminalRegion}>{sessions.map(session => <div className={`terminal-instance${session.id !== activeId ? ' hidden' : ''}`} key={session.tabId || session.id} data-terminal-session={session.id} data-session-kind={session.kind || 'ssh'} data-active={session.id === activeId} style={{background:terminalBackground(settings.theme,settings.terminalPalette)}}><TerminalView session={session} settings={settings} active={session.id === activeId} disconnected={!!closed[session.id]} reconnecting={!!(isLocalSession(session) ? localManager.pending : manager.pending)[session.tabId || session.id]} reconnectError={(isLocalSession(session) ? localManager.errors : manager.reconnectErrors)[session.tabId || session.id]} onReconnect={() => void reopenSession(session)} onCancelReconnect={() => isLocalSession(session) ? localManager.cancel(session.tabId || session.id) : void manager.cancel(session.tabId || session.id)} onSudoPassword={isSshSession(session) ? () => void manager.sudo(session) : undefined} onCommandSender={registerCommandSender} onFontSizeChange={size => { const next = { ...settings, fontSize: size }; setSettings(next); void api.saveSettings(next).catch(e => notify(errorText(e), true)); }} /></div>)}{!active && <><ConnectionHome key={activeId} onContextMenu={(event, profile) => showConnectionMenu(event, profile, 'history')} history={history} showHistory={settings.showConnectionHistory} connectShortcut={shortcutLabel(settings.shortcuts.connect)} onCreate={() => showConnection()} onPick={profile => void manager.direct(profile, true, activeId)} />{initialError && <div className="form-error">{initialError}</div>}</>}</section><button className="zen-exit" onClick={() => setZen(false)}>退出专注模式 · {shortcutLabel(settings.shortcuts.zen)}</button>
+    <><div className="splitter" hidden={!showFiles} role="separator" aria-label="调整文件管理高度" aria-orientation="horizontal" onPointerDown={resizeFiles} /><section id="file-manager" className="files-area" hidden={!showFiles} style={{ height: filesHeight }}><div className="files-section-bar"><span>文件管理</span><span className="muted">{active && isLocalSession(active) ? '本地文件' : '本地 ⇄ 远程'}</span><span className="toolbar-spacer" /><button type="button" className="files-collapse" title="收起文件管理" aria-label="收起文件管理" onClick={() => setFilesVisible(false)}><ChevronDown size={14} /><span>收起</span></button></div><div className="dual-files">{(['local', 'remote'] as const).map(side => <FilePane key={side} side={side} sessionId={fileSessionId} listing={side === 'local' ? local : remote} loading={loading[side]} error={fileErrors[side]} selected={selection[side]} connected={side === 'local' || remoteConnected} unavailableMessage={side === 'remote' && active && isLocalSession(active) ? '本地终端不使用远程文件。连接 SSH 服务器后可浏览远程目录。' : undefined} load={path => navigateFiles(side, path)} refresh={() => void loadFiles(side, listingsRef.current[side].path)} select={paths => setSelection(prev => ({ ...prev, [side]: paths }))} context={(event, entry) => showFileMenu(event, side, entry)} following={!!following[fileSessionId]} toggleFollow={toggleFollow} followStatus={followStatus[fileSessionId]} open={entry => openFile(side, entry)} drop={event => receiveDrop(side, event)} chooseFolder={async () => { try { const [path] = await api.chooseFiles({ directory: true, title: '选择本地目录' }); if (path) void loadFiles('local', path); } catch (e) { notify(errorText(e), true); } }} chooseUpload={() => void chooseUpload()} />)}</div></section></>
     </div><div id="command-library-dock" className="commands-dock" hidden={!commandsVisible}>
       {commandLoadError && <div className="command-load-error" role="alert"><span>{commandLoadError}</span><button className="text-button" onClick={() => void refreshCommands().catch(() => {})}>重新加载</button></div>}
       <CommandSidebar scopeConnectionId={activeSsh && manager.catalog.some(profile => profile.id === activeSsh.profile.id && !sameConnection(profile,activeSsh.profile)) ? '' : undefined} library={commandLibrary} connections={manager.catalog} activeSession={active} connected={connected} onRefresh={refreshCommands} onSend={sendSavedCommand} onClose={() => setCommandsVisible(false)} onModalChange={setCommandModalOpen} />
-    </div></div><footer className="statusbar"><span className="status-product">GooeShell</span><span className="status-note">{viewingTransfers ? `进行中 ${activeTransfers.length} · 共 ${transfers.length} 项` : active ? closed[active.id] || sessionAddress(active) : isPreview ? '浏览器演示 · 未连接服务器' : '就绪'} </span>{active && (closed[active.id] || isSshSession(active)) && <button onClick={() => closed[active.id] ? void reopenSession(active) : isSshSession(active) && showConnection(manager.catalog.find(profile => profile.id === active.profile.id) || active.profile)}>{closed[active.id] ? (isLocalSession(active) ? '重新打开' : '重新连接') : '连接设置'}</button>}{externalEdits.length > 0 && <button onClick={() => setExternalOpen(true)}>外部编辑 {externalEdits.length}{externalEdits.some(item => item.state === 'conflict' || item.state === 'error' || item.state === 'paused') ? ' · 待处理' : ''}</button>}<span className="status-right">{!viewingTransfers && <>{active ? sessionEncoding(active).toUpperCase() : 'UTF-8'}　·　{settings.fontSize}px　·　</>}{version}</span></footer></main>
+    </div></div><footer className="statusbar"><span className="status-product">GooeShell</span><span className="status-note">{active ? closed[active.id] || sessionAddress(active) : isPreview ? '浏览器演示 · 未连接服务器' : '就绪'} </span>{active && (closed[active.id] || isSshSession(active)) && <button onClick={() => closed[active.id] ? void reopenSession(active) : isSshSession(active) && showConnection(manager.catalog.find(profile => profile.id === active.profile.id) || active.profile)}>{closed[active.id] ? (isLocalSession(active) ? '重新打开' : '重新连接') : '连接设置'}</button>}{externalEdits.length > 0 && <button onClick={() => setExternalOpen(true)}>外部编辑 {externalEdits.length}{externalEdits.some(item => item.state === 'conflict' || item.state === 'error' || item.state === 'paused') ? ' · 待处理' : ''}</button>}<span className="status-right">{active ? sessionEncoding(active).toUpperCase() : 'UTF-8'}　·　{settings.fontSize}px　·　{version}</span></footer></main>
     {!active && localManager.pending[activeId] && !connection && <div className="connection-pending" role="status"><span>正在打开本地终端…</span><button className="button small secondary" onClick={() => localManager.cancel(activeId)}>取消打开</button></div>}
     {connection && <ConnectionDialog key={`${connection.profile?.id || 'new'}:${connection.profile?.auth || 'password'}:${connection.profile?.privateKeyPath || ''}`} saved={profiles.some(profile => profile.id === connection.profile?.id)} groups={groups} hostKeyPreferences={hostKeyPreferences} profile={connection.profile} busy={connecting} error={connectionError}
       connectionType={quickType} onConnectionTypeChange={!connection.profile ? setQuickType : undefined} localTerminalBusy={Object.values(localManager.pending).some(Boolean)}

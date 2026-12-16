@@ -74,7 +74,7 @@ AI 通过 `connect` 建立新连接时默认使用 `hostKeyPolicy=once`：自动
 
 新对话可用 `list_transfers` 找回 `transferId`。仅限本次 GooeShell 运行期间的传输。记录超过 200 条时优先淘汰已结束的任务，界面清除的记录可能短暂保留在查询结果中。等大文件传完时用 `wait_transfer`。若 `timedOut=true`，可用原编号继续等，超时或取消等待不会停止传输。只有 `state=completed` 表示传输成功。
 
-顶部的 **传输管理** 汇总手动和 MCP 发起的传输。用户要看某条传输时，调用 `show_in_app`，传入 `{"kind":"transfer","transferId":"返回的任务编号"}`。已有传输页会切回“全部”并定位到该行。关闭标签后任务继续运行。用 `read_transfer` 核对实际状态。
+顶部的 **传输管理** 汇总手动和 MCP 发起的传输。`list_transfers`、`read_transfer` 和 `wait_transfer` 返回的 `origin` 标明本次发起方式，`manual` 表示手动，`mcp` 表示通过 MCP。用户要看某条传输时，调用 `show_in_app`，传入 `{"kind":"transfer","transferId":"返回的任务编号"}`。右上角的悬浮列表会切回“全部”并定位到该行。收起列表后任务继续运行。用 `read_transfer` 核对实际状态。
 
 顶部的 AI 任务面板已移除。旧版指引中的 `show_in_app` 参数 `activity`、`task`、`log` 已停用。短命令结果直接从 `run_command` 获取，后台任务和日志仍可通过 MCP 查询。已手动复制过旧指引的用户，可以在 **设置 → AI 与 MCP** 中重新复制。
 

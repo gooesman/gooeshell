@@ -897,7 +897,7 @@ export class SshService {
     if(this.transferRecords.size>200){for(const [id,value] of this.transferRecords){if(transferFinished(value)){this.transferRecords.delete(id);break;}}}
     this.emit({type:'transfer',transfer:{...info}});
   }
-  serverTransfer(request:ServerTransferRequest):string{
+  serverTransfer(request:ServerTransferRequest,origin:TransferInfo['origin']='manual'):string{
     const source=this.session(request.sessionId),target=this.session(request.targetSessionId);
     if(source.id===target.id)throw new Error('请选择另一台目标服务器');
     for(const value of [request.source,request.destinationDir])if(!value?.startsWith('/')||value.length>2048||/[\0\r\n]/.test(value))throw new Error('服务器路径必须是无换行的绝对路径');
@@ -906,7 +906,7 @@ export class SshService {
     if([...this.jobs.values()].filter(job=>job.info.direction==='server').length>=100)throw new Error('服务器传输队列已满，请等待现有任务完成');
     const endpoint=(session:Session)=>({client:session.terminalClient!,host:session.profile.host.replace(/^\[|\]$/g,''),port:session.profile.port,username:session.profile.username,fingerprint:session.fingerprint!});
     const info: TransferInfo = {
-      id: randomUUID(), sessionId: source.id, targetSessionId: target.id, direction: 'server',
+      id: randomUUID(), origin, sessionId: source.id, targetSessionId: target.id, direction: 'server',
       sourceName: source.profile.name, destinationName: target.profile.name, name: path.posix.basename(request.source),
       source: request.source, destination: request.destinationDir, destinationDir: request.destinationDir, total: 0, done: 0, state: 'queued',
     };
@@ -918,7 +918,7 @@ export class SshService {
     job.completion=this.serverTransferQueue;
     return info.id;
   }
-  transfer(request: TransferRequest): string {
+  transfer(request: TransferRequest, origin: TransferInfo['origin'] = 'manual'): string {
     const session = this.session(request.sessionId);
     if (request.elevated) throw new Error('本版暂不支持 sudo 大文件传输。请先传入自己有权限的目录；没有执行任何上传或下载。');
     if (request.direction !== 'upload' && request.direction !== 'download') throw new Error('无效的传输方向');
@@ -927,7 +927,7 @@ export class SshService {
     request = { ...request, mode: request.mode ?? 'direct' };
     const upload = request.direction === 'upload';
     const info: TransferInfo = {
-      id: randomUUID(), sessionId: session.id, direction: request.direction, mode: request.mode,
+      id: randomUUID(), origin, sessionId: session.id, direction: request.direction, mode: request.mode,
       sourceName: upload ? '本地' : session.profile.name, destinationName: upload ? session.profile.name : '本地',
       name: upload ? path.basename(request.source) : path.posix.basename(request.source),
       source: request.source, destination: request.destinationDir, destinationDir: request.destinationDir, total: 0, done: 0, state: 'queued',

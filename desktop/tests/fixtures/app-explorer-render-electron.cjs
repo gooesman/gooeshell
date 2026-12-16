@@ -1,6 +1,7 @@
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs/promises');
 const assert = require('node:assert/strict');
+const { chooseTheme } = require('./renderer-theme.cjs');
 const url = process.env.GOOESHELL_APP_EXPLORER_URL, report = process.env.GOOESHELL_APP_EXPLORER_REPORT;
 if (!url || new URL(url).hostname !== '127.0.0.1' || !report || !process.env.GOOESHELL_APP_EXPLORER_DATA) throw new Error('An isolated loopback fixture and data directory are required');
 app.setPath('userData', process.env.GOOESHELL_APP_EXPLORER_DATA);
@@ -52,8 +53,12 @@ async function blankContext(side) { await blankClick(side, 'right'); }
 async function createFromMenu(side, label) { await blankContext(side); await click(label, '.context-menu'); }
 const transferRow = id => `.transfer-row[data-transfer-id=${JSON.stringify(id)}]`;
 const oneTransferActive = () => evaluate(visible('[aria-label="传输管理"] [aria-label="1 个传输任务进行中"]'));
-async function addTransfer(id, state = 'transferring') {
-  await evaluate(`(() => { const transfer = { ...${fixture}.transfers[0], id: ${JSON.stringify(id)}, name: ${JSON.stringify(id)}, state: ${JSON.stringify(state)}, mode: 'direct', done: 1024, total: 11264, bytesPerSecond: 1024 }; ${fixture}.transfers.push(transfer); ${fixture}.emit({ type: 'transfer', transfer: { ...transfer } }); })()`);
+async function openTransfersWithoutToasts() {
+  await evaluate(`document.querySelectorAll('.toast-stack button').forEach(button => button.click())`);
+  if (!await evaluate(visible('.transfer-popover'))) await click('传输管理', '.titlebar');
+}
+async function addTransfer(id, origin = 'manual') {
+  await evaluate(`(() => { const transfer = { ...${fixture}.transfers[0], id: ${JSON.stringify(id)}, name: ${JSON.stringify(id)}, origin: ${JSON.stringify(origin)}, state: 'transferring', mode: 'direct', done: 1024, total: 11264, bytesPerSecond: 1024 }; ${fixture}.transfers.push(transfer); ${fixture}.emit({ type: 'transfer', transfer: { ...transfer } }); })()`);
   await until(() => evaluate(visible(transferRow(id))), 'transfer row ' + id);
 }
 const noDialog = () => until(() => evaluate('!document.querySelector("[role=dialog]")'), 'dialog closed');
@@ -392,6 +397,9 @@ async function run() {
   assert.equal(await evaluate(visible('.transfer-area')), false);
   await click('传输管理');
   await until(() => evaluate(`document.querySelector('.transfer-status.packing')?.textContent === '打包压缩中'`), 'packing state');
+  assert.equal(await activeSession(), sessionA);
+  assert.equal(await evaluate(visible('#file-manager')), true);
+  assert.equal(await evaluate(visible('.transfer-popover[role="dialog"] .transfer-area')), true);
   assert.equal(await oneTransferActive(), true);
   await click('进行中', '.transfer-area');
   assert.equal(await evaluate(`document.querySelectorAll('.transfer-row').length`), 1);
@@ -423,9 +431,11 @@ async function run() {
 
   phase = 'transfer speed and remaining time update together';
   const metricsId = 'fixture-metrics-transfer';
-  await addTransfer(metricsId);
+  await addTransfer(metricsId, 'mcp');
   const metricText = className => evaluate(`document.querySelector(${JSON.stringify(transferRow(metricsId) + ' .' + className)})?.textContent.trim() || ''`);
   await until(async () => (await metricText('transfer-speed')) === '1.0 KB/s', 'initial live speed');
+  assert.equal(await metricText('transfer-origin'), 'MCP');
+  assert.match(await metricText('transfer-connection'), /测试服务器 A\s*→\s*本地/);
   assert.match(await metricText('transfer-eta'), /10\s*秒/);
   assert.equal(await evaluate(`(() => { const metrics = document.querySelector(${JSON.stringify(transferRow(metricsId) + ' .transfer-metrics')}); return !!metrics?.querySelector('.transfer-speed') && !!metrics?.querySelector('.transfer-eta'); })()`), true);
   const stopsBeforeClose = (await mutationCalls('cancelTransfer')).length;
@@ -440,6 +450,32 @@ async function run() {
   await evaluate(`document.querySelector(${JSON.stringify(transferRow(metricsId))}).scrollIntoView({ block: 'nearest' })`);
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const metricsImage = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true }); await fs.writeFile(report + '.transfer-metrics.png', metricsImage.toPNG());
+  phase = 'transfer details fit a narrow light workspace';
+  await click('关闭传输管理');
+  await chooseTheme('light', click, evaluate, until);
+  const bounds = window.getBounds(), zoom = window.webContents.getZoomFactor();
+  window.setSize(820, 620); window.webContents.setZoomFactor(1);
+  await until(() => evaluate('innerWidth <= 820'), 'narrow workspace');
+  await openTransfersWithoutToasts();
+  await evaluate(`document.querySelector(${JSON.stringify(transferRow(metricsId))}).scrollIntoView({ block: 'nearest' })`);
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert(await evaluate(`(() => {
+    const panel = document.querySelector('.transfer-area').getBoundingClientRect();
+    const row = document.querySelector(${JSON.stringify(transferRow(metricsId))});
+    return panel.left >= 0 && panel.right <= innerWidth && panel.top >= 0 && panel.bottom <= innerHeight &&
+      ['origin','connection','speed','eta'].every(name => {
+        const box = row.querySelector('.transfer-' + name).getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.left >= panel.left && box.right <= panel.right && box.top >= panel.top && box.bottom <= panel.bottom;
+      });
+  })()`), 'origin, connection, speed and ETA must be visible in the popover');
+  await fs.writeFile(report + '.transfer-light-small.png', (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
+  await click('关闭传输管理');
+  window.setBounds(bounds); window.webContents.setZoomFactor(zoom);
+  await until(() => evaluate('innerWidth >= 1400 && innerHeight >= 900'), 'restore explorer viewport');
+  await chooseTheme('dark', click, evaluate, until);
+  await openTransfersWithoutToasts();
+  result.checks.compactLightTransfers = true;
+  phase = 'transfer telemetry remains current across stages';
   for (const state of ['checking', 'packing', 'extracting', 'completed', 'failed', 'cancelled', 'queued']) {
     // Keep the last rate in the event deliberately: stage changes must hide stale telemetry.
     await evaluate(`${fixture}.transferState(${JSON.stringify(metricsId)}, ${JSON.stringify(state)}, 1024, 11264)`);
@@ -490,7 +526,7 @@ async function run() {
 
   phase = 'task context menu stops work and deletes only queue entries';
   const removesBeforeTaskActions = (await mutationCalls('removeFile')).length;
-  await evaluate(`document.querySelectorAll('.toast-stack button').forEach(button => button.click())`);
+  await openTransfersWithoutToasts();
   const stoppedId = 'fixture-force-stop-transfer';
   await addTransfer(stoppedId);
   await context(transferRow(stoppedId)); await click('强制停止', '.context-menu');
@@ -514,7 +550,7 @@ async function run() {
 
   await evaluate(`${fixture}.transferState(${JSON.stringify(stoppedId)}, 'failed', 1024, 11264)`);
   await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(transferRow(stoppedId) + ' .transfer-status.failed')}))`), 'failed task');
-  await evaluate(`document.querySelectorAll('.toast-stack button').forEach(button => button.click())`);
+  await openTransfersWithoutToasts();
   const cancelsBeforeFailedDelete = (await mutationCalls('cancelTransfer')).length;
   await context(transferRow(stoppedId)); await click('删除任务', '.context-menu');
   await until(() => evaluate(`!document.querySelector(${JSON.stringify(transferRow(stoppedId))})`), 'failed task removed');
@@ -531,7 +567,7 @@ async function run() {
   assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(transferRow(rejectedId) + ' .transfer-status.transferring')}))`), true, 'failed cancellation must preserve the running row');
   await evaluate(`${fixture}.transferState(${JSON.stringify(rejectedId)}, 'transferring', 4096, 11264)`);
   await until(() => evaluate(`document.querySelector(${JSON.stringify(transferRow(rejectedId) + ' [role="progressbar"]')})?.getAttribute('aria-valuenow') === '36'`), 'failed deletion still accepts progress');
-  await evaluate(`document.querySelectorAll('.toast-stack button').forEach(button => button.click())`);
+  await openTransfersWithoutToasts();
   await context(transferRow(rejectedId)); await click('删除任务', '.context-menu');
   await until(() => evaluate(`!document.querySelector(${JSON.stringify(transferRow(rejectedId))})`), 'retry deletion succeeds');
   assert.equal((await mutationCalls('cancelTransfer')).filter(call => call.request.id === rejectedId).length, 2);
@@ -557,6 +593,9 @@ async function run() {
   const serverId=await evaluate(`${fixture}.transfers.at(-1).id`);
   await evaluate(`(()=>{const item=${fixture}.transfers.at(-1);Object.assign(item,{route:'pull',state:'transferring',done:1024,total:11264,bytesPerSecond:1024});${fixture}.emit({type:'transfer',transfer:{...item}});})()`);
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId))})?.textContent.includes('反向拉取')`),'server transfer route');
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId)+' .transfer-origin')}).textContent`), '手动');
+  assert.match(await evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId)+' .transfer-connection')}).textContent`), /测试服务器 A\s*→\s*测试服务器 B/);
+  result.checks.transferOriginsAndNames = true;
   assert.match(await evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId))}).textContent`),/1\.0 KB\/s.*10 秒/);
   await context(transferRow(serverId));await click('强制停止','.context-menu');
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(transferRow(serverId)+' .transfer-status')}).textContent==='已取消'`),'server transfer cancelled');

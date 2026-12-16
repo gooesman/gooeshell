@@ -1,6 +1,7 @@
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs/promises');
 const assert = require('node:assert/strict');
+const { chooseTheme } = require('./renderer-theme.cjs');
 const { finishRendererFixture } = require('./renderer-fixture-report.cjs');
 const url = process.env.GOOESHELL_LOCAL_APP_URL, report = process.env.GOOESHELL_LOCAL_APP_REPORT, userData = process.env.GOOESHELL_LOCAL_APP_DATA;
 if (!url || new URL(url).hostname !== '127.0.0.1' || !report || !userData) throw new Error('Explicit isolated fixture paths required');
@@ -45,7 +46,7 @@ async function run() {
   assert.equal(await evaluate(`document.querySelectorAll('.terminal-tab').length`), 1);
   assert.equal(await evaluate(`document.querySelectorAll('.recent-connection').length`), 1);
   assert.equal(await evaluate(`Boolean(document.querySelector('.connection-home .local-terminal-launcher, .titlebar .local-terminal-entry'))`), false);
-  await picture('dark-home'); await click('切换为白色主题'); await picture('light-home'); await click('切换为黑色主题');
+  await picture('dark-home'); await chooseTheme('light', click, evaluate, until); await picture('light-home'); await chooseTheme('dark', click, evaluate, until);
   result.checks.cleanHomeAndToolbar = true;
 
   phase = 'home shell and graphical directory choice';

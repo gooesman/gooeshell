@@ -87,6 +87,8 @@ test('MCP stdio bridge authenticates locally, validates calls and revokes in-fli
   const transferId='12345678-1234-4234-8234-123456789abc';
   for(const [tool,args] of [
     ['list_tasks',{}],['list_tasks',{sessionId:'fixture',command:'echo'}],['list_transfers',{sessionId:''}],
+    ['transfer_file',{sessionId:'fixture',direction:'upload',source:'/a',destinationDir:'/b',origin:'manual'}],
+    ['transfer_between_servers',{sessionId:'fixture',targetSessionId:'other',source:'/a',destinationDir:'/b',origin:'manual'}],
     ['wait_transfer',{transferId:'bad'}],['wait_transfer',{transferId,timeoutMs:99}],['wait_transfer',{transferId,timeoutMs:50001}],
   ])assert.equal((await request({tool,arguments:args})).status,400);
   assert.equal((await request({tool:'show_in_app',arguments:{kind:'log',sessionId:'fixture',path:'relative'}})).status,400);

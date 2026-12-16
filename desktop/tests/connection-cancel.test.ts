@@ -72,14 +72,26 @@ test('repeated transfer cancellation stops a stalled dedicated connection and pr
   const session=await f.service.connect({profile:f.profile,password:'fixture-password',skipHostKeyVerification:true});
   f.service.terminalResize(session.id,100,30);
   const source=path.join(f.root,'transfer.bin');await fs.writeFile(source,'fixture transfer bytes');
-  const id=f.service.transfer({sessionId:session.id,direction:'upload',source,destinationDir:'/',resume:true});
+  const id=f.service.transfer({sessionId:session.id,direction:'upload',source,destinationDir:'/',resume:true},'mcp');
   await waitFor(()=>f.sftpRequests()>0);
   f.service.cancelTransfer(id);f.service.cancelTransfer(id);
   await waitFor(()=>f.events.some(event=>event.type==='transfer'&&event.transfer.id===id&&event.transfer.state==='cancelled'));
   const final=f.events.filter((event):event is Extract<AppEvent,{type:'transfer'}>=>event.type==='transfer'&&event.transfer.id===id).at(-1)!;
   assert.equal(final.transfer.state,'cancelled');assert.equal(final.transfer.bytesPerSecond,undefined);
+  assert.equal(final.transfer.origin,'mcp');
   const count=f.events.length;f.service.cancelTransfer(id);assert.equal(f.events.length,count);
   await f.service.terminalSecretInput(session.id,'terminal still connected\r');
   await waitFor(()=>f.events.some(event=>event.type==='terminal'&&Buffer.from(event.data,'base64').toString('utf8').includes('terminal still connected')));
   assert.ok(!f.events.some(event=>event.type==='sessionClosed'));
+});
+
+test('queued server transfers keep their actual origin on the same sessions after cancellation', {timeout:10000},async t=>{
+  const f=await fixture(t,'normal');
+  const connect=()=>f.service.connect({profile:f.profile,password:'fixture-password',skipHostKeyVerification:true});
+  const first=await connect(),second=await connect();
+  const request={sessionId:first.id,targetSessionId:second.id,source:'/fixture',destinationDir:'/tmp',origin:'mcp'};
+  const mcp=f.service.serverTransfer(request,'mcp'),manual=f.service.serverTransfer(request);
+  f.service.cancelTransfer(mcp);f.service.cancelTransfer(manual);
+  const transfers=f.service.listTransfers({sessionId:second.id});
+  assert.deepEqual(transfers.map(({origin,state})=>[origin,state]),[['manual','cancelled'],['mcp','cancelled']]);
 });

@@ -9,7 +9,7 @@ const result = { success: false, checks: {} }; let window, phase = 'startup';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const evaluate = code => window.webContents.executeJavaScript(code);
 async function until(code) { for (let i = 0; i < 200; i++) { if (await evaluate(code)) return; await wait(50); } throw new Error('Timed out: ' + code); }
-async function click(label) { await evaluate(`document.querySelector(${JSON.stringify(`[aria-label="${label}"]`)}).click()`); await wait(100); }
+async function click(label) { await evaluate(`document.querySelector(${JSON.stringify(`button[aria-label="${label}"]`)}).click()`); await wait(100); }
 async function drag(selector, delta) {
   const point = await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
   window.webContents.sendInputEvent({type:'mouseMove',...point});
@@ -24,7 +24,16 @@ async function run() {
   window.showInactive(); await window.loadURL(url);
   await until('document.querySelectorAll(".host").length===2');
   await evaluate(`[...document.querySelectorAll('.host')].find(button => button.textContent.includes('测试服务器 A')).click()`);
-  await until('document.querySelector("[aria-label=展开文件管理]")'); await click('展开文件管理');
+  await until('document.querySelector("[aria-label=展开文件管理]")');
+  const borderless = () => evaluate(`(() => {
+    const style = getComputedStyle(document.querySelector('.titlebar .files-toggle'));
+    return style.borderTopWidth === '0px' || style.borderTopColor === 'rgba(0, 0, 0, 0)';
+  })()`);
+  assert(await borderless(), 'collapsed file manager button has a visible border');
+  await click('展开文件管理');
+  assert(await borderless(), 'expanded file manager button has a visible border');
+  assert.equal(await evaluate(`document.querySelectorAll('.titlebar .theme-toggle,.titlebar [aria-label*="主题"]').length`), 0);
+  result.checks.toolbar = true;
   const file = '[data-file-path="/home/a/alpha.txt"]';
   await until(`document.querySelector('${file}')?.getClientRects().length`);
   await evaluate(`document.querySelector('${file}').click()`);
@@ -39,37 +48,56 @@ async function run() {
   assert(reduced < expanded - 30, `file manager did not shrink: ${expanded} -> ${reduced}`);
   result.checks.pointer = true;
 
-  phase = 'open one independent transfer tab';
+  phase = 'open transfers over the selected terminal without changing tabs';
   const tab = '[role="tab"][data-tab-kind="transfers"]';
-  const activeTab = `document.querySelector('${tab}[aria-selected="true"]')?.getClientRects().length`;
+  const button = '.titlebar [aria-label="传输管理"]';
+  const popover = '.transfer-popover[role="dialog"][aria-label="传输管理"]';
+  const open = `document.querySelector('${popover} #transfer-workspace')?.getClientRects().length && document.querySelector('${button}[aria-expanded="true"]') !== null`;
+  const closed = `!document.querySelector('${popover}') && document.querySelector('${button}[aria-expanded="false"]') !== null`;
+  const terminal = () => evaluate(`(() => {
+    const node = document.querySelector('[data-terminal-session][data-active="true"]');
+    const {width,height} = node.getBoundingClientRect();
+    return {id:node.dataset.terminalSession,width,height};
+  })()`);
+  const initialTerminal = await terminal();
   assert.equal(await evaluate(`document.querySelectorAll('${tab}, #file-manager .transfer-area, .queue-splitter').length`), 0);
   await click('传输管理');
-  await until(activeTab);
-  await click('传输管理');
-  assert.equal(await evaluate(`document.querySelectorAll('${tab}').length`), 1);
-  assert.equal(await height(), 0);
-  assert.equal(await evaluate(`document.querySelectorAll('[data-terminal-session][data-active="true"]').length`), 0);
-  assert(await evaluate(`document.querySelector('.transfer-area').getBoundingClientRect().height > innerHeight / 2`));
-  result.checks.independentTab = true;
-
-  phase = 'navigate back and forth with workspace shortcuts';
-  const shortcut = key => evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key:'${key}', code:'${key}', ctrlKey:true, shiftKey:true, cancelable:true}))`);
-  await shortcut('ArrowLeft');
+  assert.equal(await evaluate(`document.querySelectorAll('${tab}').length`), 0, 'the transfer list must not create a tab');
+  await until(open);
+  assert.deepEqual(await terminal(), initialTerminal);
   await until(selected);
   assert.equal(await height(), reduced);
-  await shortcut('ArrowRight');
-  await until(activeTab);
+  assert(await evaluate(`(() => {
+    const panel = document.querySelector('${popover}').getBoundingClientRect();
+    const trigger = document.querySelector('${button}').getBoundingClientRect();
+    return panel.top >= trigger.bottom && panel.left < trigger.left && panel.right >= trigger.right && panel.bottom <= innerHeight;
+  })()`), 'transfer panel must appear below the toolbar button');
+  await click('传输管理');
+  await until(closed);
+  result.checks.popover = true;
+
+  phase = 'Escape dismisses the popover';
+  await click('传输管理'); await until(open);
+  for (const type of ['keyDown','keyUp']) window.webContents.sendInputEvent({type,keyCode:'Escape'});
+  await until(closed);
   result.checks.keyboard = true;
 
-  phase = 'switch between the terminal and existing transfer tab';
-  await evaluate(`document.querySelector('[role="tab"][data-tab-kind="terminal"]').click()`);
-  await until(selected);
-  await evaluate(`document.querySelector('${tab}').click()`);
-  await until(activeTab);
-  phase = 'closing the transfer tab restores file selection and height';
+  phase = 'clicking outside dismisses the popover';
+  await click('传输管理'); await until(open);
+  const point = await evaluate(`(() => {
+    const r = document.querySelector('.terminal-tab.active').getBoundingClientRect();
+    return {x:Math.round(r.left+10),y:Math.round(r.top+r.height/2)};
+  })()`);
+  for (const type of ['mouseDown','mouseUp']) window.webContents.sendInputEvent({type,button:'left',clickCount:1,...point});
+  await until(closed);
+  result.checks.outside = true;
+
+  phase = 'closing the transfer list preserves file selection and height';
+  await click('传输管理'); await until(open);
   await click('关闭传输管理');
+  await until(closed);
   await until(selected);
-  assert.equal(await evaluate(`document.querySelectorAll('${tab}').length`), 0);
+  assert.deepEqual(await terminal(), initialTerminal);
   assert.equal(await height(), reduced);
   assert.equal(await evaluate(`document.querySelector('[aria-label="远程目录路径"]').value`), '/home/a');
   result.checks.restoreFiles = true;
@@ -95,7 +123,7 @@ async function run() {
   await evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.includes('快速连接')).click()`);
   await until('document.querySelector(".connection-manager-dialog input")');
   await evaluate(`document.querySelector('.connection-manager-dialog input').focus(); ${fixture}.emit({type:'aiShow', view:{kind:'transfer',transferId:'background'}, transfer:${JSON.stringify(transfer)}})`);
-  await until(activeTab);
+  await until(open);
   result.checks.dialogFocus = await evaluate(`document.activeElement.closest('.connection-manager-dialog') !== null`);
   assert(result.checks.navigation && result.checks.dialogFocus, JSON.stringify(result.checks));
   result.success = true;

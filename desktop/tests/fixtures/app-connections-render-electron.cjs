@@ -1,6 +1,7 @@
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs/promises');
 const assert = require('node:assert/strict');
+const { chooseTheme } = require('./renderer-theme.cjs');
 const { configureApplicationMenu } = require('../../dist-main/main/application-menu.js');
 const url = process.env.GOOESHELL_APP_CONNECTIONS_URL;
 const report = process.env.GOOESHELL_APP_CONNECTIONS_REPORT;
@@ -120,7 +121,7 @@ async function run() {
   assert.equal(await evaluate(`document.querySelectorAll('.host .host-icon').length`), 0);
   assert.equal(await evaluate(`document.querySelectorAll('.connection-group-toggle svg').length`), 2);
   assert.equal(await evaluate(`[...document.querySelectorAll('#server-sidebar button')].some(button => [button.title, button.getAttribute('aria-label'), button.textContent.trim()].some(label => label === '设置' || label === '打开设置'))`), false);
-  assert.equal(await evaluate(`[...document.querySelectorAll('.titlebar button')].some(button => /专注模式/.test(button.title + ' ' + button.getAttribute('aria-label') + ' ' + button.textContent))`), false);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.titlebar button')].some(button => /专注模式|主题/.test(button.title + ' ' + button.getAttribute('aria-label') + ' ' + button.textContent))`), false);
   assert.equal(await evaluate(`[...document.querySelectorAll('.titlebar button')].filter(button => button.title === '设置' || button.getAttribute('aria-label') === '设置').length`), 1);
   assert.equal(await evaluate(`document.querySelector('.connection-home').textContent.includes('字体与快捷键')`), false);
   result.checks.simplifiedToolbarAndSettingsEntry = true;
@@ -205,7 +206,7 @@ async function run() {
   assert.equal(await connectCount(), 0);
   result.checks.compactSidebarPreservesGroupActions = true;
   await picture('dark-home');
-  await click('切换为白色主题'); await until(() => evaluate(`document.documentElement.dataset.theme === 'light'`), 'light theme'); await picture('light-home');
+  await chooseTheme('light', click, evaluate, until); await picture('light-home');
 
   phase = 'group deletion retains saved connection';
   await context(groupToggle, '.connection-group-menu'); await menuClick('删除分组（保留连接）', '.connection-group-menu'); await click('确认删除'); await noDialog();
@@ -239,7 +240,7 @@ async function run() {
   const reconnectHit = await evaluate(`(() => { const button = document.querySelector('.terminal-reconnect button'); const bounds = button.getBoundingClientRect(); const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); return { visible: hit === button || button.contains(hit), hitTag: hit?.tagName, hitClass: typeof hit?.className === 'string' ? hit.className : '', bounds: bounds.toJSON(), viewport: { width: innerWidth, height: innerHeight }, toasts: [...document.querySelectorAll('.toast')].map(toast => ({ text: toast.textContent, bounds: toast.getBoundingClientRect().toJSON() })) }; })()`);
   assert.equal(reconnectHit.visible, true, 'disconnect toasts must not cover the reconnect button: ' + JSON.stringify(reconnectHit));
   await picture('light-disconnected');
-  await click('切换为黑色主题'); await until(() => evaluate(`document.documentElement.dataset.theme === 'dark'`), 'dark theme'); await picture('dark-disconnected');
+  await chooseTheme('dark', click, evaluate, until); await picture('dark-disconnected');
   result.checks.reconnectStripLayout = true;
 
   phase = 'reconnect shortcut keeps original terminal renderer';
@@ -461,10 +462,10 @@ async function run() {
   await picture('dark-new-tab');
   assert.equal(await evaluate(`document.querySelectorAll('.saved-connection').length`), 0);
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(historySelector)}).length`), 1);
-  window.setSize(960, 760); await click('切换为白色主题'); await picture('light-new-tab-small');
+  window.setSize(960, 760); await chooseTheme('light', click, evaluate, until); await picture('light-new-tab-small');
   const homeLayout = await evaluate(`(() => { const home = document.querySelector('.connection-home'), cards = [...home.querySelectorAll('.recent-connection')].map(card => card.getBoundingClientRect()), bounds = home.getBoundingClientRect(); return { overflow: document.documentElement.scrollWidth > innerWidth, contained: cards.every(card => card.left >= bounds.left && card.right <= bounds.right && card.width > 100) }; })()`);
   assert.equal(homeLayout.overflow, false); assert.equal(homeLayout.contained, true);
-  await click('切换为黑色主题'); window.setSize(1280, 860); await delay(60);
+  await chooseTheme('dark', click, evaluate, until); window.setSize(1280, 860); await delay(60);
   result.checks.homeRemoteOperationsDisabled = true;
 
   phase = 'recent selections replace their blank tabs without reusing another session';
@@ -541,7 +542,7 @@ async function run() {
   await until(() => evaluate(`getComputedStyle(document.querySelector('[data-terminal-session][data-active="true"]')).backgroundColor === 'rgb(23, 23, 23)'`), 'palette applied live');
   assert.equal(await evaluate(`window.appConnectionsFixture.settings().then(settings => settings.terminalPalette)`), 'graphite');
   await picture('dark-command-dock');
-  await click('切换为白色主题'); await until(() => evaluate(`document.documentElement.dataset.theme === 'light'`), 'light dock');
+  await chooseTheme('light', click, evaluate, until);
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('[data-terminal-session][data-active="true"]')).backgroundColor`), 'rgb(23, 23, 23)');
   assert.equal(await evaluate(`document.querySelector('.xterm') === window.fixtureTerminalNode`), true);
   await picture('light-command-dock');
@@ -549,7 +550,7 @@ async function run() {
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const dockLayout = await evaluate(`(() => { const dock = document.querySelector('.commands-dock').getBoundingClientRect(), terminal = document.querySelector('.terminal-region').getBoundingClientRect(); return { dockWidth: dock.width, terminalWidth: terminal.width, adjacent: terminal.right <= dock.left + 1, withinViewport: dock.right <= innerWidth + 1, overflow: document.documentElement.scrollWidth > innerWidth }; })()`);
   assert.ok(dockLayout.dockWidth >= 270 && dockLayout.dockWidth <= 321, JSON.stringify(dockLayout)); assert.ok(dockLayout.terminalWidth >= 200, JSON.stringify(dockLayout)); assert.equal(dockLayout.adjacent, true); assert.equal(dockLayout.withinViewport, true); assert.equal(dockLayout.overflow, false);
-  await picture('light-command-dock-small'); await click('切换为黑色主题'); await picture('dark-command-dock-small');
+  await picture('light-command-dock-small'); await chooseTheme('dark', click, evaluate, until); await picture('dark-command-dock-small');
   window.setSize(1280, 860); await delay(60); await click('收起命令库');
   result.checks.independentTerminalPaletteAndDockLayout = true;
 

@@ -64,33 +64,36 @@ function TransferRow({ transfer, cancel, retry, context, busy }: TransferActions
   const canRetry = transfer.state === 'failed' || transfer.state === 'cancelled';
   const retryLabel = archived ? '重新打包传输' : '继续传输';
   const route = transfer.route === 'pull' ? '反向拉取' : transfer.route === 'push' ? '直推' : '检测路线';
-  const source = `${transfer.sourceName || (transfer.direction === 'upload' ? '本地' : '远程')} · ${transfer.source}`;
-  const destination = `${transfer.destinationName || (transfer.direction === 'download' ? '本地' : '远程')} · ${transfer.destination}`;
+  const source = transfer.sourceName || (transfer.direction === 'upload' ? '本地' : '远程');
+  const destination = transfer.destinationName || (transfer.direction === 'download' ? '本地' : '远程');
   const showPercent = !indeterminate && (progressTotal > 0 || transfer.state === 'completed');
 
   return <div className="transfer-row" data-transfer-id={transfer.id} tabIndex={0} onContextMenu={event => context(event, transfer.id)}>
     <div className="transfer-file">
       <Direction className="transfer-direction" size={16} aria-label={label} />
-      <div className="transfer-name">
-        <strong title={transfer.name}>{transfer.name}</strong>
-        <span>{transfer.direction === 'server' ? route : label}{archived && ' · 压缩'}</span>
-      </div>
-      <div className="transfer-path" title={`${source}\n→ ${destination}`}>
+      <strong className="transfer-name" title={transfer.name}>{transfer.name}</strong>
+      <span className="transfer-origin">{transfer.origin === 'mcp' ? 'MCP' : '手动'}</span>
+    </div>
+    <div className="transfer-path" title={`${source} · ${transfer.source}\n→ ${destination} · ${transfer.destination}`}>
+      <span>{transfer.direction === 'server' ? route : label}{archived && ' · 压缩'}</span>
+      <span className="transfer-connection">
         <span>{source}</span><span aria-hidden="true">→</span><span>{destination}</span>
-      </div>
+      </span>
     </div>
     <div className="transfer-amount">
-      <div><span className="transfer-detail" title={detail}>{detail}</span>
-        {showPercent && <span className={verification ? 'transfer-verification-percent' : undefined}>{Math.round(percent)}%</span>}
-      </div>
       <div className={`transfer-progress${indeterminate ? ' indeterminate' : ''}`} role="progressbar"
         aria-label={`${transfer.name}：${status}${archived && transferring ? '（压缩包）' : ''}`}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={indeterminate ? undefined : Math.round(percent)}>
         <span style={{ width: indeterminate ? '40%' : `${percent}%` }} />
       </div>
-    </div>
-    <div className="transfer-metrics" title={transferring && archived ? '速度和剩余时间按压缩包估算，不含打包与解压时间' : undefined}>
-      {transferring && <><span className="transfer-speed">{validSpeed ? `${bytes(Math.round(speed))}/s` : '测速中'}</span><span className="transfer-eta">{eta}</span></>}
+      <div className="transfer-stats">
+        {showPercent && <span className={verification ? 'transfer-verification-percent' : undefined}>{Math.round(percent)}%</span>}
+        <span className="transfer-detail" title={detail}>{detail}</span>
+        {transferring && <div className="transfer-metrics" title={archived ? '速度和剩余时间按压缩包估算，不含打包与解压时间' : undefined}>
+          <span className="transfer-speed">{validSpeed ? `${bytes(Math.round(speed))}/s` : '测速中'}</span>
+          <span className="transfer-eta">{eta}</span>
+        </div>}
+      </div>
     </div>
     <span className={`transfer-status ${transfer.state}`}>{busy ? '正在停止…' : status}</span>
     <div className="transfer-actions">
@@ -106,11 +109,11 @@ type Props = TransferActions & {
   transfers: TransferInfo[];
   busyIds: string[];
   clearFinished: () => void;
-  active: boolean;
+  onClose: () => void;
   focusRequest?: { id: string };
 };
 
-export default function TransferWorkspace({ transfers, busyIds, clearFinished, active, focusRequest, ...actions }: Props) {
+export default function TransferWorkspace({ transfers, busyIds, clearFinished, onClose, focusRequest, ...actions }: Props) {
   const [filter, setFilter] = useState<Filter>('all');
   const list = useRef<HTMLDivElement>(null);
   const focused = useRef<Props['focusRequest']>(undefined);
@@ -126,25 +129,27 @@ export default function TransferWorkspace({ transfers, busyIds, clearFinished, a
     if (!focusRequest || focused.current === focusRequest) return;
     if (filter !== 'all') { setFilter('all'); return; }
     const row = list.current?.querySelector<HTMLElement>(`[data-transfer-id="${CSS.escape(focusRequest.id)}"]`);
-    if (!document.querySelector('[role="dialog"]')) row?.focus({ preventScroll: true });
+    if (!document.querySelector('[role="dialog"]:not(.transfer-popover)')) row?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: 'center' });
     focused.current = focusRequest;
   }, [focusRequest, filter]);
 
-  return <section id="transfer-workspace" className="transfer-area" role="tabpanel" aria-labelledby="transfer-tab" hidden={!active}>
+  return <div id="transfer-workspace" className="transfer-area">
     <div className="transfer-header">
-      <div className="transfer-filters" role="group" aria-label="按状态筛选">
-        {(Object.keys(filters) as Filter[]).map(key =>
-          <button type="button" key={key} aria-label={filters[key]} aria-pressed={filter === key}
-            onClick={() => { setFilter(key); list.current?.scrollTo(0, 0); }}>
-            {filters[key]}<span>{counts[key]}</span>
-          </button>
-        )}
-      </div>
+      <h2>传输管理</h2>
       <button type="button" className="transfer-clear" disabled={!counts.completed && !counts.cancelled}
         aria-label="清除已完成和已取消的记录" title="清除已完成和已取消的记录" onClick={clearFinished}>
         <Trash2 size={14} /><span>清除已完成和已取消</span>
       </button>
+      <button type="button" className="icon-button" aria-label="关闭传输管理" title="关闭传输管理" onClick={onClose}><X size={16} /></button>
+    </div>
+    <div className="transfer-filters" role="group" aria-label="按状态筛选">
+      {(Object.keys(filters) as Filter[]).map(key =>
+        <button type="button" key={key} aria-label={filters[key]} aria-pressed={filter === key}
+          onClick={() => { setFilter(key); list.current?.scrollTo(0, 0); }}>
+          {filters[key]}<span>{counts[key]}</span>
+        </button>
+      )}
     </div>
     <div ref={list} className="transfer-list" id="transfer-queue-body">
       {visible.length ? visible.map(transfer =>
@@ -154,5 +159,5 @@ export default function TransferWorkspace({ transfers, busyIds, clearFinished, a
         {filter === 'all' ? '暂无传输任务' : `暂无${filters[filter]}的任务`}
       </div>}
     </div>
-  </section>;
+  </div>;
 }

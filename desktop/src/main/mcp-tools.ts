@@ -73,7 +73,7 @@ export const mcpTools = {
     schema:z.strictObject({sessionId:z.string().min(1).max(255),targetSessionId:z.string().min(1).max(255),source:z.string().max(2048).startsWith('/'),destinationDir:z.string().max(2048).startsWith('/'),route:z.enum(['auto','push','pull']).default('auto')}),readOnly:false,
   },
   list_transfers: {
-    description:'List active and recent transfers in the running GooeShell application, newest first. Optional sessionId matches either server endpoint. Use the returned transferId with read_transfer for details or wait_transfer for completion.',
+    description:'List active and recent transfers in the running GooeShell application, newest first. Each origin is mcp or manual. Optional sessionId matches either server endpoint. Use the returned transferId with read_transfer for details or wait_transfer for completion.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255).optional()}),readOnly:true,
   },
   read_transfer: {
@@ -89,7 +89,7 @@ export const mcpTools = {
     schema:z.strictObject({transferId:z.string().uuid()}),readOnly:false,
   },
   show_in_app: {
-    description:'When the user wants to see a file transfer, open the GooeShell transfer tab and focus the transferId. Use kind=transfer. requested=true only acknowledges the display request. Check read_transfer for the actual result.',
+    description:'When the user wants to see a file transfer, open the GooeShell transfer popover and focus the transferId. Use kind=transfer. requested=true only acknowledges the display request. Check read_transfer for the actual result.',
     schema:z.strictObject({
       kind:z.enum(['transfer'],{error:'show_in_app 仅支持 kind=transfer。AI 活动面板已移除，请通过 run_command 的返回值查看命令结果，用 read_task 查看后台任务，用 read_log 读取日志。'}),
       transferId:z.string().uuid(),

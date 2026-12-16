@@ -79,6 +79,7 @@ export interface ServerTransferRequest {
 }
 export interface TransferInfo {
   id: string; sessionId: string; direction: 'upload' | 'download' | 'server'; name: string;
+  origin?: 'manual' | 'mcp';
   targetSessionId?: string; route?: 'push' | 'pull';
   sourceName?: string; destinationName?: string; destinationDir?: string;
   source: string; destination: string; total: number; done: number;

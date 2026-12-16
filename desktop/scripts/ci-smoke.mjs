@@ -167,21 +167,23 @@ try {
     })()`, returnByValue:true,awaitPromise:true,
   });
   assert.equal(quickConnection.exceptionDetails,undefined,'Packaged quick connection interface failed');
-  phase('open and close the independent transfer tab');
+  phase('open and close the floating transfer list');
   const transfers = await call('Runtime.evaluate', {
     expression: `(async()=>{
       const button = document.querySelector('.titlebar [aria-label="传输管理"]');
-      if (!button || document.querySelector('.titlebar [aria-label*="AI"], #file-manager .transfer-area')) return false;
-      button.click(); button.click();
+      if (!button || document.querySelector('.titlebar [aria-label*="AI"], .titlebar [aria-label*="主题"], #file-manager .transfer-area')) return false;
+      const home = document.querySelector('.connection-home');
+      button.click();
       await new Promise(resolve=>setTimeout(resolve,100));
-      const page = document.querySelector('#transfer-workspace');
-      if (!page?.getClientRects().length || document.querySelectorAll('[data-tab-kind="transfers"]').length !== 1) return false;
-      document.querySelector('[aria-label="关闭传输管理"]').click();
+      const panel = document.querySelector('.transfer-popover[role="dialog"] #transfer-workspace');
+      if (!panel?.getClientRects().length || button.getAttribute('aria-expanded') !== 'true') return false;
+      if (!home?.getClientRects().length || document.querySelector('[data-tab-kind="transfers"]')) return false;
+      panel.querySelector('[aria-label="关闭传输管理"]').click();
       await new Promise(resolve=>setTimeout(resolve,100));
-      return !page.isConnected && !!document.querySelector('.connection-home')?.getClientRects().length;
+      return !panel.isConnected && button.getAttribute('aria-expanded') === 'false' && !!home.getClientRects().length;
     })()`, returnByValue:true, awaitPromise:true,
   });
-  assert.equal(transfers.result.value,true,'Packaged transfer tab must open independently and return to the workspace');
+  assert.equal(transfers.result.value,true,'Packaged transfer list must float over the current workspace without creating a tab');
   phase('exercise packaged MCP adapter');
   const mcpInitial=await call('Runtime.evaluate',{expression:'window.gooeshell.mcpStatus()',returnByValue:true,awaitPromise:true});
   assert.equal(mcpInitial.result.value.enabled,false);

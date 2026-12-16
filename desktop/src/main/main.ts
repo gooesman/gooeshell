@@ -195,6 +195,7 @@ if(primaryInstance)app.whenReady().then(async()=>{
  const invoke=async(method:string,args:unknown[])=>{
   const request:any=args[0];
   if(localPty.has(request?.sessionId)&&(remoteMethods.has(method)||method==='sendSudoPassword'||request.side==='remote'&&['readFile','readTextFile','writeFile','writeTextFile','mkdir','createFile','removeFile','rename'].includes(method)))throw new Error('本地终端不支持 SSH、远程目录或 sudo 密码操作');
+  if(method==='transfer'||method==='serverTransfer')return remote(method,request,'manual');
   if(remoteMethods.has(method)){const result=await remote(method,...args);if(method==='confirmHostKey')hostQuestions.delete(args[0] as string);return result;}
   const value:any=args[0];
   switch(method){
@@ -564,8 +565,8 @@ if(primaryInstance)app.whenReady().then(async()=>{
   }
   if(name==='list_transfers'){
    const transfers:TransferInfo[]=await remote('listTransfers',args);
-   return transfers.map(({id,sessionId,targetSessionId,direction,sourceName,destinationName,name,state,done,total})=>
-    ({transferId:id,sessionId,targetSessionId,direction,sourceName,destinationName,name,state,done,total}));
+   return transfers.map(({id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total})=>
+    ({transferId:id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total}));
   }
   if(name==='wait_transfer'){
    const requestId=randomUUID(),cancel=()=>{void remote('cancelBridgeExec',requestId).catch(()=>{});};
@@ -575,8 +576,8 @@ if(primaryInstance)app.whenReady().then(async()=>{
   }
   if(name==='read_transfer')return remote('readTransfer',args.transferId);
   if(name==='stop_transfer'){await remote('cancelTransfer',args.transferId);return{transferId:args.transferId,cancelRequested:true};}
-  if(name==='transfer_file')return{transferId:await remote('transfer',args)};
-  if(name==='transfer_between_servers')return{transferId:await remote('serverTransfer',args)};
+  if(name==='transfer_file')return{transferId:await remote('transfer',args,'mcp')};
+  if(name==='transfer_between_servers')return{transferId:await remote('serverTransfer',args,'mcp')};
   const profile=sessionProfiles.get(args.sessionId);if(!profile)throw new Error('SSH 会话已断开，请先调用 connect');
   if(name==='read_remote_text'||name==='write_remote_text'||name==='edit_remote_text')return bridgeRemoteText(name,args,signal,remote,()=>sessionProfiles.get(args.sessionId)===profile);
   let password:string|undefined,credentialError:unknown;

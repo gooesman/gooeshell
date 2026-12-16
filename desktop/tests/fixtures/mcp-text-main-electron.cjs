@@ -41,8 +41,9 @@ async function run(){
   const transfer=await tool('transfer_file',{sessionId:session.id,direction:'upload',source:local,destinationDir:`/${name}`});
   assert.equal((await tool('show_in_app',{kind:'transfer',transferId:transfer.transferId})).requested,true);
   await until(()=>evaluate(`document.activeElement?.dataset.transferId === ${JSON.stringify(transfer.transferId)} && document.activeElement.getClientRects().length > 0`));
-  assert.equal(await evaluate(`Boolean(document.querySelector('[role="tab"][data-tab-kind="transfers"][aria-selected="true"]'))`),true);
-  assert.equal(await evaluate(`document.querySelector('#file-manager').getClientRects().length`),0);
+  assert.equal(await evaluate(`document.activeElement.matches('.transfer-popover[role="dialog"] .transfer-row[data-transfer-id]')`),true);
+  assert.equal(await evaluate(`document.querySelectorAll('[data-tab-kind="transfers"]').length`),0);
+  assert.equal(await evaluate("document.activeElement.querySelector('.transfer-origin').textContent"),'MCP');
   assert.match(await evaluate("document.activeElement.querySelector('.transfer-path').textContent"),/Text fixture/);
   await client.close();
   client=new Client({name:'mcp-new-chat',version:'1.0'});
@@ -50,12 +51,23 @@ async function run(){
   const listed=await tool('list_transfers',{});
   assert.equal(listed[0].transferId,transfer.transferId);assert.equal(listed[0].name,'ai-upload.txt');
   assert.equal(listed[0].destinationName,'Text fixture');
+  assert.equal(listed[0].origin,'mcp');
   assert.equal('source' in listed[0],false);
   assert.deepEqual(await tool('list_transfers',{sessionId:persisted.id}),[]);
   const progress=await tool('wait_transfer',{transferId:listed[0].transferId});
+  assert.equal(progress.origin,'mcp');
   assert.equal(progress.timedOut,false);
   assert.equal((await tool('read_transfer',{transferId:transfer.transferId})).state,progress.state);
   assert.equal(progress.state,'completed');assert.equal(await fs.readFile(path.join(dir,'ai-upload.txt'),'utf8'),'AI transfer fixture');
+  const downloadDir=path.join(artifacts,'manual-download');await fs.mkdir(downloadDir);
+  const manualId=await call('transfer',{sessionId:session.id,direction:'download',source:`/${name}/ai-upload.txt`,destinationDir:downloadDir,resume:true,origin:'mcp'});
+  const manual=await tool('wait_transfer',{transferId:manualId});
+  assert.equal(manual.state,'completed',manual.error);assert.equal(manual.origin,'manual');
+  assert.equal((await tool('list_transfers',{sessionId:session.id}))[0].origin,'manual');
+  assert.equal(await fs.readFile(path.join(downloadDir,'ai-upload.txt'),'utf8'),'AI transfer fixture');
+  const missing=await tool('transfer_file',{sessionId:session.id,direction:'download',source:`/${name}/missing.txt`,destinationDir:downloadDir});
+  const failed=await tool('wait_transfer',{transferId:missing.transferId});
+  assert.equal(failed.state,'failed');assert.equal(failed.origin,'mcp');
   report.success=true;
 }
 app.on('browser-window-created',(_event,created)=>{window=created;window.on('show',()=>window.hide());window.webContents.once('did-finish-load',()=>void run().catch(error=>{report.error=error.stack||String(error);}).finally(async()=>{
