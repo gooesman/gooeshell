@@ -44,7 +44,17 @@ async function run(){
   assert.equal(await evaluate(`Boolean(document.querySelector('[role="tab"][data-tab-kind="transfers"][aria-selected="true"]'))`),true);
   assert.equal(await evaluate(`document.querySelector('#file-manager').getClientRects().length`),0);
   assert.match(await evaluate("document.activeElement.querySelector('.transfer-path').textContent"),/Text fixture/);
-  let progress;await until(async()=>{progress=await tool('read_transfer',{transferId:transfer.transferId});return ['completed','failed','cancelled'].includes(progress.state);});
+  await client.close();
+  client=new Client({name:'mcp-new-chat',version:'1.0'});
+  await client.connect(new StdioClientTransport({...config,env:{...config.env},stderr:'pipe'}));
+  const listed=await tool('list_transfers',{});
+  assert.equal(listed[0].transferId,transfer.transferId);assert.equal(listed[0].name,'ai-upload.txt');
+  assert.equal(listed[0].destinationName,'Text fixture');
+  assert.equal('source' in listed[0],false);
+  assert.deepEqual(await tool('list_transfers',{sessionId:persisted.id}),[]);
+  const progress=await tool('wait_transfer',{transferId:listed[0].transferId});
+  assert.equal(progress.timedOut,false);
+  assert.equal((await tool('read_transfer',{transferId:transfer.transferId})).state,progress.state);
   assert.equal(progress.state,'completed');assert.equal(await fs.readFile(path.join(dir,'ai-upload.txt'),'utf8'),'AI transfer fixture');
   report.success=true;
 }

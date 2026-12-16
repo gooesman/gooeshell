@@ -1,7 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {taskLaunch,readBridgeTask} from '../src/main/bridge-task';
+import {taskLaunch,readBridgeTask,listBridgeTasks} from '../src/main/bridge-task';
+
+test('task discovery only returns bounded, validated task summaries in a single channel',async()=>{
+  const task={taskId:'a1234567-1234-4123-8123-123456789abc',backend:'process',state:'running',exitCode:null,signal:null};
+  let calls=0;
+  const list=(response:unknown)=>{
+    const client={exec(command:string,accept:Function){
+      calls++;assert.match(command,/ list$/);
+      const channel=new EventEmitter() as any;channel.stderr=new EventEmitter();
+      channel.end=()=>queueMicrotask(()=>{
+        channel.emit('data',Buffer.from(JSON.stringify(response)));channel.emit('exit',0);channel.emit('close');
+      });
+      accept(null,channel);
+    }};
+    return listBridgeTasks(client as any,{sessionId:'new-session'},'utf8',new AbortController().signal);
+  };
+  const result=await list({tasks:[{...task,output:'private',command:'private',password:'private'}],truncated:true});
+  assert.equal(calls,1);assert.deepEqual(result,{tasks:[task],truncated:true});
+  const mixed=await list({tasks:[{...task,taskId:'untrusted'},{...task,exitCode:'0'},task,{...task,signal:{}}],truncated:false});
+  assert.deepEqual(mixed,{tasks:[task],truncated:true});
+  await assert.rejects(list({tasks:Array(101).fill(task),truncated:false}),/任务列表/);
+});
 
 test('background task bootstrap gates execution and never serializes sudo credentials',async()=>{
   const id='a1234567-1234-4123-8123-123456789abc';

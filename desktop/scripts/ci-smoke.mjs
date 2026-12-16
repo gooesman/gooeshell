@@ -194,11 +194,13 @@ try {
   const instructions=mcpClient.getInstructions()||'';
   assert.match(instructions,/start_task[\s\S]*read_task[\s\S]*read_log[\s\S]*show_in_app（kind=transfer/,'Packaged MCP must explain task, log and transfer tools');
   assert.doesNotMatch(instructions,/kind=(activity|task|log)/,'Packaged MCP must not direct clients to the removed activity panel');
-  assert.deepEqual((await mcpClient.listTools()).tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','read_transfer','stop_transfer','show_in_app']);
+  assert.deepEqual((await mcpClient.listTools()).tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app']);
   const mcpConnections=await mcpClient.callTool({name:'list_connections',arguments:{}});
   assert.equal(mcpConnections.isError,undefined);assert.deepEqual(JSON.parse(mcpConnections.content[0].text),[]);
   const sessions=await mcpClient.callTool({name:'list_sessions',arguments:{}});
   assert.equal(sessions.isError,undefined);assert.deepEqual(JSON.parse(sessions.content[0].text),[]);
+  const transfersList=await mcpClient.callTool({name:'list_transfers',arguments:{}});
+  assert.equal(transfersList.isError,undefined);assert.deepEqual(JSON.parse(transfersList.content[0].text),[]);
   const descriptorFile=mcpEnabled.result.value.config.args[1];
   phase('exercise packaged CLI and remote helper');
   const cliScript=mcpEnabled.result.value.config.args[0].replace(/mcp-stdio\.js$/,'cli.js');
@@ -233,7 +235,7 @@ try {
   await call('Runtime.evaluate',{expression:'window.gooeshell.setMcpEnabled(false)',returnByValue:true,awaitPromise:true});
   assert.equal((await mcpClient.callTool({name:'list_sessions',arguments:{}})).isError,true);
   await mcpClient.close();mcpClient=undefined;assert.equal(mcpErrors,'');
-  state.mcp={stdio:true,tools:18,revoked:true,descriptorRecovery:true,cli:true,remoteHelper:helperCheck};
+  state.mcp={stdio:true,tools:21,revoked:true,descriptorRecovery:true,cli:true,remoteHelper:helperCheck};
   const fileRoot = await fs.mkdtemp(path.join(output, 'smoke-files-'));
   const selected = path.join(fileRoot, 'selected'), leaf = path.join(selected, 'new.txt');
   const keep = path.join(fileRoot, 'keep.txt'); await fs.writeFile(keep, 'outside selected tree');

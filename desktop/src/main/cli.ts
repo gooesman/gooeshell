@@ -28,6 +28,7 @@ export async function cli(argv:string[],signal:AbortSignal,write:(value:string)=
     await delay(1000,undefined,{signal});
   }while(!signal.aborted);
   if(name==='run_command'||name==='read_task')return value.exitCode===null?2:Math.min(255,Math.max(0,value.exitCode));
+  if(name==='wait_transfer'&&value.timedOut)return 2;
   return ['failed','cancelled'].includes(value.state)?1:0;
 }
 if(require.main===module){const controller=new AbortController();process.once('SIGINT',()=>controller.abort());void cli(process.argv.slice(2),controller.signal).then(code=>{process.exitCode=code;},error=>{if(controller.signal.aborted)process.exitCode=130;else{console.error(error instanceof Error?error.message:String(error));process.exitCode=1;}});}

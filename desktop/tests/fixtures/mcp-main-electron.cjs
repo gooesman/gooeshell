@@ -62,7 +62,7 @@ const server=new Server({hostKeys:[key]},peer=>{
       commands.push(info.command);const sudo=info.command.startsWith('sudo ');if(sudo)lastInput='';const stream=accept();stream.on('data',bytes=>{if(sudo)lastInput+=bytes.toString();});
       if(info.command.includes('AI_STREAM_TEST'))stream.on('end',()=>{stream.write('AI_STREAM_FIRST');setTimeout(()=>{if(!stream.destroyed){stream.write('_END');stream.exit(0);stream.end();}},1200);});
       else if(realShell){
-        const run=linux('/usr/bin/env',[`MCP_FIXTURE_ROOT=${linuxRoot}`,...(forceFallback?[`HOME=${linuxRoot}/home`,`PATH=${linuxRoot}/fallback-bin`]:[`PATH=${linuxRoot}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`]),'/bin/sh','-c',info.command]);
+        const run=linux('/usr/bin/env',[`MCP_FIXTURE_ROOT=${linuxRoot}`,`HOME=${linuxRoot}/home`,...(forceFallback?[`PATH=${linuxRoot}/fallback-bin`]:[`PATH=${linuxRoot}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`]),'/bin/sh','-c',info.command]);
         const child=spawn(run.program,run.args,{windowsHide:true,stdio:['pipe','pipe','pipe']});children.add(child);
         child.stdin.on('error',()=>{});stream.pipe(child.stdin);child.stdout.on('data',bytes=>stream.write(bytes));child.stderr.on('data',bytes=>stream.stderr.write(bytes));
         stream.on('close',()=>{if(child.exitCode===null)child.kill();});child.on('error',error=>{stream.stderr.write(error.message);stream.exit(1);stream.end();});
@@ -186,6 +186,9 @@ async function run(){
       const live=await tool('read_task',{sessionId:reused.id,taskId:running.taskId});
       return live.state==='running'&&live.output?.includes('FALLBACK_LIVE');
     },'live fallback task output');
+    const processes=await tool('list_tasks',{sessionId:reused.id});
+    assert.ok(processes.tasks.some(item=>item.taskId===running.taskId&&item.state==='running'&&item.backend==='process'));
+    assert.doesNotMatch(JSON.stringify(processes),/FALLBACK_LIVE|fixture-secret/);
     const stopped=await tool('stop_task',{sessionId:reused.id,taskId:running.taskId});assert.equal(stopped.state,'exited');assert.equal(stopped.exitCode,143);
     const privileged=await finished(await tool('start_task',{sessionId:reused.id,command:'printf FALLBACK_SUDO_OK',sudo:true}));assert.equal(privileged.exitCode,0);assert.match(privileged.output,/FALLBACK_SUDO_OK/);
     const elevated=await tool('start_task',{sessionId:reused.id,command:'/bin/sleep 30',sudo:true});const elevatedStop=await tool('stop_task',{sessionId:reused.id,taskId:elevated.taskId});assert.equal(elevatedStop.exitCode,143);
@@ -257,6 +260,23 @@ async function run(){
   await tool('run_command',{sessionId:background.id,command:'printf BACKGROUND_OK'});report.checks.backgroundUsesStoredIdentity=true;
   if(fallbackSurvivor){forceFallback=true;let status;await until(async()=>{status=await tool('read_task',{sessionId:background.id,taskId:fallbackSurvivor.taskId});return status.state==='exited';},'fallback survives reconnect');assert.equal(status.exitCode,0);assert.match(status.output,/FALLBACK_SURVIVED/);forceFallback=false;report.checks.noTmuxSurvivesReconnect=true;}
   if(survivor){let status;await until(async()=>{status=await tool('read_task',{sessionId:background.id,taskId:survivor.taskId});return status.state==='exited';},'background task survives SSH disconnect');assert.equal(status.exitCode,0);assert.match(status.output,/SURVIVES_SSH_DISCONNECT/);report.checks.taskSurvivesReconnect=true;}
+  if(fallbackSurvivor){
+    phase='a new MCP client discovers tasks after reconnecting';
+    await client.close();
+    client=new Client({name:'new-chat-task-lookup',version:'1.0'});
+    transport=new StdioClientTransport({...config,env:{...config.env},stderr:'pipe'});
+    transport.stderr.on('data',bytes=>stderr+=bytes.toString());
+    await client.connect(transport);
+    const listing=await tool('list_tasks',{sessionId:background.id});
+    assert.equal(listing.truncated,false);
+    for(const task of [fallbackSurvivor,survivor].filter(Boolean)){
+      const entry=listing.tasks.find(item=>item.taskId===task.taskId);
+      assert.equal(entry?.state,'exited',task.backend);assert.equal(entry.backend,task.backend);
+      assert.equal(entry.exitCode,0);assert.equal('output' in entry,false);
+      assert.equal((await tool('read_task',{sessionId:background.id,taskId:entry.taskId})).exitCode,0);
+    }
+    report.checks.newClientFindsTasks=true;
+  }
   const missing={...profile,id:'missing',loginIdentityId:undefined,username:'fixture-user'};await call('saveConnection',{profile:missing,favorite:true});
   const noPassword=await client.callTool({name:'connect',arguments:{connectionId:'missing'}});assert.equal(noPassword.isError,true);assert.match(noPassword.content[0].text,/AUTH_REQUIRED/);report.checks.missingPasswordStaysInApp=true;
   phase='revoking pending connection releases bridge-owned transports';

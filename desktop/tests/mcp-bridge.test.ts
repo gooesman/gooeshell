@@ -60,7 +60,11 @@ test('MCP stdio bridge authenticates locally, validates calls and revokes in-fli
   await client.connect(transport);
   assert.equal(client.getInstructions(),GOOESHELL_MCP_INSTRUCTIONS,'the MCP initialize handshake supplies the full guide');
   const tools=(await client.listTools()).tools;
-  assert.deepEqual(tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','read_transfer','stop_transfer','show_in_app']);
+  assert.deepEqual(tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app']);
+  for(const name of ['list_tasks','list_transfers','wait_transfer']){
+    assert.equal(tools.find(tool=>tool.name===name)?.annotations?.readOnlyHint,true,name);
+    assert.ok(GOOESHELL_MCP_INSTRUCTIONS.includes(name),name);
+  }
   assert.match(GOOESHELL_MCP_INSTRUCTIONS,/read_task/);
   assert.match(GOOESHELL_MCP_INSTRUCTIONS,/read_log/);
   assert.match(GOOESHELL_MCP_INSTRUCTIONS,/show_in_app.*kind=transfer/);
@@ -80,6 +84,11 @@ test('MCP stdio bridge authenticates locally, validates calls and revokes in-fli
   assert.equal((await request({tool:'create_connection',arguments:{host:'fixture.invalid',username:'test',password:'must-not-be-accepted'}})).status,400);
   assert.equal((await request({tool:'start_task',arguments:{sessionId:'fixture',command:'true',password:'must-not-be-accepted'}})).status,400);
   assert.equal((await request({tool:'read_task',arguments:{sessionId:'fixture',taskId:'bad; kill-server'}})).status,400);
+  const transferId='12345678-1234-4234-8234-123456789abc';
+  for(const [tool,args] of [
+    ['list_tasks',{}],['list_tasks',{sessionId:'fixture',command:'echo'}],['list_transfers',{sessionId:''}],
+    ['wait_transfer',{transferId:'bad'}],['wait_transfer',{transferId,timeoutMs:99}],['wait_transfer',{transferId,timeoutMs:50001}],
+  ])assert.equal((await request({tool,arguments:args})).status,400);
   assert.equal((await request({tool:'show_in_app',arguments:{kind:'log',sessionId:'fixture',path:'relative'}})).status,400);
   assert.equal((await request({tool:'connect',arguments:{connectionId:'fixture',hostKeyPolicy:'unsafe'}})).status,400);
   assert.equal(calls.length,0,'untrusted and invalid requests never reach connection logic');

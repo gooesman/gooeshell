@@ -47,6 +47,7 @@ fsutil hardlink list "$env:APPDATA\gooeshell\mcp-bridge.json"
 | `connect` | `connectionId`；可选 `hostKeyPolicy`：`once`（默认）或 `save` | 优先复用同配置的已连接会话；否则使用保存的身份在后台建立连接 |
 | `run_command` | `sessionId`、`command`；可选 `cwd`、`sudo`、`timeoutMs` | `stdout`、`stderr`、`exitCode`、`signal`、`truncated` |
 | `start_task` | `sessionId`、`command`；可选 `cwd`、`sudo` | `taskId`、使用的任务后端、当前状态与退出码；tmux 模式另有窗口编号 |
+| `list_tasks` | `sessionId` | 列出当前服务器和账号保留的后台任务，返回 `tasks` 和 `truncated` |
 | `read_task` | `sessionId`、`taskId`；可选 `tailLines`（默认 200，范围 1–1000） | `running` / `finishing` / `exited` / `unknown`、`exitCode`、`signal`、最近合并输出及截断标记 |
 | `stop_task` | `sessionId`、`taskId` | 停止受管任务并等待真实退出；早期未启用托管停止的任务需手动停止 |
 | `read_log` | `sessionId`、绝对 `path`；可选 `offset`、`cursor`、`maxBytes` | 最多 16 KiB 的 UTF-8 增量、下一偏移量、游标、EOF 和轮转 / 截断重置状态 |
@@ -55,7 +56,9 @@ fsutil hardlink list "$env:APPDATA\gooeshell\mcp-bridge.json"
 | `edit_remote_text` | `sessionId`、`path`、`expectedRevision`、`oldText`、`newText`；可选 `encoding` | 精确替换一处原文，保留其余内容和编码；原文必须恰好出现一次 |
 | `transfer_file` | `sessionId`、`direction`、`source`、`destinationDir`；可选 `resume`、`mode` | 本机上传 / 下载进入队列，返回 `transferId` |
 | `transfer_between_servers` | `sessionId`、`targetSessionId`、绝对 `source`、绝对 `destinationDir`；可选 `route` | 直推 / 反向拉取进入队列，返回 `transferId` |
+| `list_transfers` | 可选 `sessionId` | 按创建时间从新到旧列出传输编号、文件名、方向、会话、状态和进度，服务器间传输可按任一端筛选 |
 | `read_transfer` | `transferId` | 传输、校验、速度和路线状态；最近 200 项在程序运行期间保留 |
+| `wait_transfer` | `transferId`，可选 `timeoutMs`（默认 30000，范围 100–50000 毫秒） | 等到完成、失败、取消或本次等待超时，返回 `read_transfer` 详情和 `timedOut` |
 | `stop_transfer` | `transferId` | 请求取消；之后使用 `read_transfer` 确认结束 |
 | `show_in_app` | `kind=transfer` 与 `transferId` | 打开传输管理并定位到指定记录 |
 
@@ -68,6 +71,8 @@ AI 通过 `connect` 建立新连接时默认使用 `hostKeyPolicy=once`：自动
 接口不会接收密码、sudo 密码、私钥内容或口令。需要这些凭据时，请在 GooeShell 中保存身份或连接时输入。接口不建立 SSH 会话、不修改已有地址的指纹策略；AI 随后调用 `connect` 时按上面的指纹选项处理。相同地址、端口、身份验证及跳板机配置会返回已有连接（`created=false`），不会改写名称、收藏或凭据；同一地址的不同账号或身份可以分别保存。随后需要连接时，使用返回的 `connectionId` 调用 `connect`。CLI 操作名为 `list-connection-options` 和 `create-connection`。
 
 ## 在窗口中查看文件传输
+
+新对话可用 `list_transfers` 找回 `transferId`。仅限本次 GooeShell 运行期间的传输。记录超过 200 条时优先淘汰已结束的任务，界面清除的记录可能短暂保留在查询结果中。等大文件传完时用 `wait_transfer`。若 `timedOut=true`，可用原编号继续等，超时或取消等待不会停止传输。只有 `state=completed` 表示传输成功。
 
 顶部的 **传输管理** 汇总手动和 MCP 发起的传输。用户要看某条传输时，调用 `show_in_app`，传入 `{"kind":"transfer","transferId":"返回的任务编号"}`。已有传输页会切回“全部”并定位到该行。关闭标签后任务继续运行。用 `read_transfer` 核对实际状态。
 
@@ -90,6 +95,8 @@ AI 可以使用 `read_remote_text` 读取目标文件，然后使用返回的 `r
 `sudo=true` 使用 GooeShell 保存的登录密码或独立 sudo 密码；没有保存密码时尝试服务器已有的免密授权。密码经独立 SSH 标准输入传入，不出现在命令参数中。被授权命令的 stdin 固定为空，避免 sudo 已缓存时把未读取的密码传给命令。本版不提供交互式输入，也不向 tmux 既有窗格的密码提示自动填入密码。
 
 ## 后台任务与安全 sudo
+
+新对话或 SSH 重连后，用 `list_sessions` 确认当前会话，再调用 `list_tasks`，传入该会话的 `sessionId`。它会同时查找该账号保留的 tmux 任务和受管进程，优先显示运行中和收尾中的任务，最多返回 100 条。`truncated=true` 表示列表不完整。列表只含编号、运行方式、状态和退出信息，用 `read_task` 核对输出，避免重复启动。
 
 短命令继续使用 `run_command`，不需要 tmux。长时间或需要查看输出的命令使用 `start_task`，例如 `command="journalctl -f -n 30 --no-pager"`；需要提权时同时传 `sudo=true`。服务器需要 Python 3；有 tmux 时使用 tmux，没有时自动回退到受管进程，不会自动安装软件。
 

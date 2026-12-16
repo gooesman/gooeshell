@@ -3,13 +3,34 @@ import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Client} from 'ssh2';
+import {z} from 'zod';
 import type {BridgeTaskStart,BridgeTaskRead,BridgeTaskResult} from '../shared/mcp';
 import {bridgeScript,executeBridgeChannel,quote} from './bridge-command';
 
 const sessionName='gooeshell-ai';
 const taskIdPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const fallbackSource=readFileSync(path.join(__dirname,'fallback-task.py'),'utf8');
-const fallbackCommand=(action:'start'|'read'|'stop',taskId?:string,lines?:number,encoding?:string)=>`python3 -c ${quote(fallbackSource)} ${action}${taskId?' '+taskId:''}${lines?' '+lines:''}${encoding?' '+quote(encoding):''}`;
+const fallbackCommand=(action:'start'|'read'|'stop'|'list',taskId?:string,lines?:number,encoding?:string)=>`python3 -c ${quote(fallbackSource)} ${action}${taskId?' '+taskId:''}${lines?' '+lines:''}${encoding?' '+quote(encoding):''}`;
+const taskList=z.object({
+  tasks:z.array(z.object({
+    taskId:z.string().regex(taskIdPattern),backend:z.enum(['tmux','process']),
+    state:z.enum(['running','finishing','exited','unknown']),exitCode:z.int().min(0).max(255).nullable(),
+    signal:z.string().regex(/^[A-Za-z0-9_+-]{1,32}$/).nullable(),
+  }).nullable().catch(null)).max(100),
+  truncated:z.boolean(),
+});
+
+export async function listBridgeTasks(client:Client,_request:{sessionId:string},encoding:string,signal:AbortSignal){
+  const result=await executeBridgeChannel(client,fallbackCommand('list'),encoding,signal,15000);
+  if(result.exitCode!==0)throw new Error('无法读取后台任务列表，请检查远端 Python 3 和任务目录权限');
+  try{
+    const {tasks,truncated}=taskList.parse(JSON.parse(result.stdout));
+    const valid=tasks.filter(task=>task!==null);
+    return {tasks:valid,truncated:truncated||valid.length!==tasks.length};
+  }
+  catch{throw new Error('后台任务列表格式无效');}
+}
+
 export function taskLaunch(command:BridgeTaskStart,taskId:string,password?:string):string{
   if(!taskIdPattern.test(taskId)||typeof command.sudo!=='boolean')throw new Error('后台任务参数无效');
   if(password!==undefined&&/[\0\r\n]/.test(password))throw new Error('sudo 密码包含不支持的换行字符');

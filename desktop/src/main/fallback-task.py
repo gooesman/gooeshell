@@ -1,4 +1,5 @@
 """POSIX, per-user managed task fallback. Payloads containing sudo secrets use stdin only."""
+import heapq
 import json
 import os
 import selectors
@@ -37,10 +38,14 @@ def private_dir(parent, name, create):
     return path
 
 
-def task_path(task, create=False):
+def task_root(create=False):
     home = os.path.expanduser('~')
     root = private_dir(home, '.gooeshell', create)
-    root = private_dir(root, 'tasks', create)
+    return private_dir(root, 'tasks', create)
+
+
+def task_path(task, create=False):
+    root = task_root(create)
     task = task_id(task)
     if create:
         os.mkdir(os.path.join(root, task), 0o700)
@@ -233,9 +238,9 @@ def supervise(payload, directory, ready_fd):
                 pass
 
 
-def communicate(control, payload):
+def communicate(control, payload, timeout=10):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(10)
+        conn.settimeout(timeout)
         conn.connect(control)
         conn.sendall((json.dumps(payload) + '\n').encode())
         data = b''
@@ -250,30 +255,104 @@ def communicate(control, payload):
     return result
 
 
+def task_record(directory, name):
+    fd = os.open(os.path.join(directory, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 4096:
+            raise ValueError('后台任务记录无效')
+        return json.loads(stream.read(4096))
+
+
+def process_state(directory, meta, timeout=10):
+    try:
+        result = task_record(directory, 'result.json')
+        state = 'exited'
+    except FileNotFoundError:
+        result = {'exitCode': None, 'signal': None}
+        try:
+            control = meta['control']
+            parent, name = os.path.split(control)
+            if name != 'control' or os.path.dirname(parent) != '/tmp' or not os.path.basename(parent).startswith('gooeshell-task-'):
+                raise ValueError('后台任务控制地址无效')
+            private_dir('/tmp', os.path.basename(parent), False)
+            if not stat.S_ISSOCK(os.lstat(control).st_mode) or communicate(control, {'action': 'status'}, timeout).get('state') != 'running':
+                raise ValueError('后台任务状态无效')
+            state = 'running'
+        except (OSError, ValueError, RuntimeError):
+            # The supervisor may have written the result while its socket closed.
+            try:
+                result = task_record(directory, 'result.json')
+                state = 'exited'
+            except FileNotFoundError:
+                state = 'unknown'
+    return state, result
+
+
+def process_tasks():
+    try:
+        root = task_root()
+    except FileNotFoundError:
+        return
+    deadline = time.monotonic() + 3
+    for entry in os.scandir(root):
+        try:
+            task = task_id(entry.name)
+            directory = private_dir(root, task, False)
+            meta = task_record(directory, 'meta.json')
+            if meta['version'] != 1 or meta['taskId'] != task:
+                continue
+            timeout = max(0, min(0.25, deadline - time.monotonic()))
+            state, result = process_state(directory, meta, timeout)
+            code, sig = result['exitCode'], result['signal']
+            if state == 'exited' and (type(code) is not int or not 0 <= code <= 255):
+                continue
+            if sig is not None and sig not in signal.Signals.__members__:
+                continue
+            yield entry.stat().st_mtime, dict(taskId=task, backend='process', state=state, exitCode=code, signal=sig)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, OverflowError):
+            # A deleted or incomplete task must not hide the other tasks.
+            continue
+
+
+def tmux_tasks():
+    # Read only GooeShell's pane markers. Do not capture scrollback or commands.
+    fmt = '#{@gooeshell_mcp_task}|#{pane_dead}|#{@gooeshell_mcp_exit_code}|#{pane_dead_status}|#{pane_dead_signal}|#{window_id}'
+    try:
+        panes = subprocess.run(['tmux', 'list-panes', '-s', '-t', '=gooeshell-ai', '-F', fmt],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+    except FileNotFoundError:
+        return
+    for line in panes.stdout.decode('ascii', errors='replace').splitlines():
+        try:
+            task, dead, recorded, status, sig, window = line.split('|')
+            task = task_id(task)
+            code = int(recorded) if recorded != '-' else int(status) if dead == '1' and status else None
+            sig = sig if dead == '1' and sig else None
+            state = 'exited' if code is not None or sig else 'finishing' if dead == '1' else 'running'
+            yield int(window[1:]), dict(taskId=task, backend='tmux', state=state, exitCode=code, signal=sig)
+        except ValueError:
+            continue
+
+
+def list_tasks():
+    priority = {'running': 0, 'finishing': 0, 'unknown': 1, 'exited': 2}
+    tasks = []
+    for backend in (tmux_tasks(), process_tasks()):
+        # File timestamps and tmux window numbers are comparable only within one backend.
+        rows = heapq.nsmallest(101, backend, key=lambda row: (priority[row[1]['state']], -row[0]))
+        tasks.extend(enumerate(task for _, task in rows))
+    tasks.sort(key=lambda row: (priority[row[1]['state']], row[0]))
+    print(json.dumps({'tasks': [task for _, task in tasks[:100]], 'truncated': len(tasks) > 100}))
+
+
 def read(task, lines, encoding):
     try:
         directory = task_path(task)
     except FileNotFoundError:
         sys.exit(42)
-    with open(os.path.join(directory, 'meta.json'), encoding='utf-8') as stream:
-        meta = json.load(stream)
-    try:
-        with open(os.path.join(directory, 'result.json'), encoding='utf-8') as stream:
-            result = json.load(stream)
-        state = 'exited'
-    except FileNotFoundError:
-        result = {'exitCode': None, 'signal': None}
-        try:
-            communicate(meta['control'], {'action': 'status'})
-            state = 'running'
-        except (OSError, ValueError, RuntimeError):
-            # The supervisor may have written the result while its socket closed.
-            try:
-                with open(os.path.join(directory, 'result.json'), encoding='utf-8') as stream:
-                    result = json.load(stream)
-                state = 'exited'
-            except FileNotFoundError:
-                state = 'unknown'
+    meta = task_record(directory, 'meta.json')
+    state, result = process_state(directory, meta)
     with open(os.path.join(directory, 'output.log'), 'rb') as stream:
         stream.seek(0, os.SEEK_END)
         size = stream.tell()
@@ -306,6 +385,8 @@ def main():
         if ready != 'READY':
             raise RuntimeError('后台任务启动失败；请检查服务器权限及 Python 环境')
         print('GOOESHELL_PROCESS_STARTED')
+    elif action == 'list':
+        list_tasks()
     elif action == 'read':
         encoding = sys.argv[4] if len(sys.argv) > 4 else 'utf8'
         if encoding not in ('utf8', 'gb18030', 'big5'):

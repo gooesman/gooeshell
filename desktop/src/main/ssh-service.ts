@@ -20,7 +20,7 @@ import { installPublicKey } from './ssh-key-install';
 import { createTransferHash } from './transfer-hash-probe';
 import { SHELL_INTEGRATION_COMMAND } from './shell-integration';
 import {executeBridgeCommand} from './bridge-command';
-import {startBridgeTask,readBridgeTask,stopBridgeTask} from './bridge-task';
+import {startBridgeTask,listBridgeTasks,readBridgeTask,stopBridgeTask} from './bridge-task';
 import {readBridgeLog} from './bridge-log';
 import {performServerTransfer} from './server-transfer';
 import type {BridgeCommand,BridgeTaskStart,BridgeTaskRead,BridgeLogRead} from '../shared/mcp';
@@ -74,6 +74,7 @@ interface JumpTransport {
   failure?: Error;
 }
 interface TransferJob { info: TransferInfo; abort: AbortController; client?: Client; completion?:Promise<unknown> }
+const transferFinished = (info: TransferInfo) => ['completed', 'cancelled', 'failed'].includes(info.state);
 interface HostQuestion { resolve: (decision: HostKeyDecision) => void; timer: NodeJS.Timeout; ownerId: string }
 interface ConnectAttempt { cancelled:boolean;session?:Session; }
 
@@ -859,14 +860,41 @@ export class SshService {
   }
 
   private transferRecords=new Map<string,TransferInfo>();
+  private readonly transferWaiters = new Map<string, {
+    transferId: string; finish: (info: TransferInfo) => void; cancel: () => void;
+  }>();
   private serverTransferQueue:Promise<unknown>=Promise.resolve();
+  listTransfers({ sessionId }: { sessionId?: string }): TransferInfo[] {
+    const records = [...this.transferRecords.values()].reverse();
+    return structuredClone(records.filter(info => !sessionId || info.sessionId === sessionId || info.targetSessionId === sessionId));
+  }
   readTransfer(id:string):TransferInfo{
     const info=this.transferRecords.get(id);if(!info)throw new Error('传输任务不存在或已过期');
     return structuredClone(info);
   }
+  async waitTransfer({ requestId, transferId, timeoutMs }: { requestId: string; transferId: string; timeoutMs: number }): Promise<TransferInfo & { timedOut: boolean }> {
+    const current = this.readTransfer(transferId);
+    if (transferFinished(current)) return { ...current, timedOut: false };
+    if (this.transferWaiters.has(requestId)) throw new Error('重复的传输等待请求');
+    return new Promise((resolve, reject) => {
+      const clear = () => { clearTimeout(timer); this.transferWaiters.delete(requestId); };
+      const timer = setTimeout(() => {
+        clear();
+        resolve({ ...this.readTransfer(transferId), timedOut: true });
+      }, timeoutMs);
+      this.transferWaiters.set(requestId, {
+        transferId,
+        finish: info => { clear(); resolve({ ...structuredClone(info), timedOut: false }); },
+        cancel: () => { clear(); reject(new Error('已取消等待传输结果')); },
+      });
+    });
+  }
   private transferEvent(info:TransferInfo){
     this.transferRecords.set(info.id,structuredClone(info));
-    if(this.transferRecords.size>200){for(const [id,value] of this.transferRecords){if(['completed','cancelled','failed'].includes(value.state)){this.transferRecords.delete(id);break;}}}
+    if (transferFinished(info)) {
+      for (const waiter of this.transferWaiters.values()) if (waiter.transferId === info.id) waiter.finish(info);
+    }
+    if(this.transferRecords.size>200){for(const [id,value] of this.transferRecords){if(transferFinished(value)){this.transferRecords.delete(id);break;}}}
     this.emit({type:'transfer',transfer:{...info}});
   }
   serverTransfer(request:ServerTransferRequest):string{
@@ -955,6 +983,9 @@ export class SshService {
   bridgeStartTask(request:BridgeTaskStart&{requestId:string;password?:string}){
     return this.bridgeOperation(request,(client,encoding,signal)=>startBridgeTask(client,request,encoding,signal,request.password));
   }
+  bridgeListTasks(request:{sessionId:string;requestId:string}){
+    return this.bridgeOperation(request,(client,encoding,signal)=>listBridgeTasks(client,request,encoding,signal));
+  }
   bridgeReadTask(request:BridgeTaskRead&{requestId:string}){
     return this.bridgeOperation(request,(client,encoding,signal)=>readBridgeTask(client,request,encoding,signal));
   }
@@ -972,7 +1003,10 @@ export class SshService {
     try{return await run(session.terminalClient,session.profile.encoding,controller.signal);}
     finally{this.bridgeJobs.delete(request.requestId);session.abort.signal.removeEventListener('abort',cancel);}
   }
-  cancelBridgeExec(id:string):void{this.bridgeJobs.get(id)?.abort();}
+  cancelBridgeExec(id:string):void{
+    this.bridgeJobs.get(id)?.abort();
+    this.transferWaiters.get(id)?.cancel();
+  }
 
   terminalCwd(request: {sessionId: string}): Promise<TerminalDirectory> {
     const session = this.session(request.sessionId);
@@ -1088,6 +1122,7 @@ export class SshService {
 
   shutdown(): Promise<void>|void {
     this.stopped = true;
+    for (const waiter of this.transferWaiters.values()) waiter.cancel();
     const pending=this.stopServerTransfers();
     for(const id of this.attempts.keys())this.cancelConnect(id);
     for(const id of this.keyAttempts.keys())this.cancelSshKeyPush(id);

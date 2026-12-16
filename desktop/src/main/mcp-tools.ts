@@ -36,6 +36,10 @@ export const mcpTools = {
     description:'Start a managed non-interactive task using tmux when available or a supervised process otherwise. Requires Python 3. Run the actual command in the foreground without nohup, & or self-daemonization. sudo=true uses GooeShell-managed credentials. Tasks survive MCP or SSH disconnects. Use read_task with sessionId and taskId to check output and completion. If startup is uncertain, check the taskId in the error before retrying.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),command:z.string().min(1).max(65536),cwd:z.string().max(2048).startsWith('/').optional(),sudo:z.boolean().default(false)}),readOnly:false,
   },
+  list_tasks: {
+    description:'Find managed GooeShell tasks for this server and login after reconnecting or starting a new chat. Returns tasks with taskId, backend, state and exit information, plus truncated. Use read_task for output. No commands or logs are included.',
+    schema:z.strictObject({sessionId:z.string().min(1).max(255)}),readOnly:true,
+  },
   read_task: {
     description:'Read a managed task on the same server/login. Returns backend, running/finishing/exited/unknown, actual exitCode or signal when available, recent merged output and truncation. unknown means the supervisor disappeared without a result; never infer success. Output is limited, not a complete log; process backend exposes logPath with a bounded rolling log. Do not poll continuously.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),taskId:z.string().uuid(),tailLines:z.number().int().min(1).max(1000).default(200)}),readOnly:true,
@@ -68,12 +72,20 @@ export const mcpTools = {
     description:'Start server-to-server transfer without routing file payload through this computer. Requires two live Linux SSH sessions, Python 3, rsync, rrsync and OpenSSH tools. auto tries push then reverse pull reachability; pull means target initiates SSH to source. Installs a task-limited, expiring SSH public key and revokes it afterwards. Preserves remote partials, verifies full SHA-256 and never overwrites an existing final destination. Returns transferId; read_transfer reports progress/route/speed; stop_transfer cancels.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),targetSessionId:z.string().min(1).max(255),source:z.string().max(2048).startsWith('/'),destinationDir:z.string().max(2048).startsWith('/'),route:z.enum(['auto','push','pull']).default('auto')}),readOnly:false,
   },
+  list_transfers: {
+    description:'List active and recent transfers in the running GooeShell application, newest first. Optional sessionId matches either server endpoint. Use the returned transferId with read_transfer for details or wait_transfer for completion.',
+    schema:z.strictObject({sessionId:z.string().min(1).max(255).optional()}),readOnly:true,
+  },
   read_transfer: {
     description:'Read transfer state, byte progress, bytesPerSecond and verification stage. Estimate remaining transfer seconds as (total-done)/bytesPerSecond when positive; verification takes additional time. Recent 200 tasks are kept while GooeShell is running.',
     schema:z.strictObject({transferId:z.string().uuid()}),readOnly:true,
   },
+  wait_transfer: {
+    description:'Wait for a transfer to complete, fail or be cancelled. Returns the current read_transfer snapshot and timedOut. Timeout (default 30000 ms, max 50000) or cancelling the wait leaves the transfer running. Check state for success. Use instead of repeated polling.',
+    schema:z.strictObject({transferId:z.string().uuid(),timeoutMs:z.number().int().min(100).max(50000).default(30000)}),readOnly:true,
+  },
   stop_transfer: {
-    description:'Cancel a transfer by transferId. Remote partials are retained for verification/resume. Check read_transfer until cancelled/failed/completed; requesting cancellation alone does not prove that cleanup has finished.',
+    description:'Cancel a transfer by transferId. Remote partials are retained for verification/resume. Use wait_transfer to confirm the final state; requesting cancellation alone does not prove that cleanup has finished.',
     schema:z.strictObject({transferId:z.string().uuid()}),readOnly:false,
   },
   show_in_app: {

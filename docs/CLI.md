@@ -24,10 +24,13 @@ macOS / Linux 的参数示例：
 ./gooeshell-cli connect '{"connectionId":"连接编号"}'
 ./gooeshell-cli run-command '{"sessionId":"会话编号","command":"uname -a","sudo":false}'
 ./gooeshell-cli start-task '{"sessionId":"会话编号","command":"journalctl -f --no-pager","sudo":true}'
+./gooeshell-cli list-tasks '{"sessionId":"会话编号"}'
 ./gooeshell-cli read-task '{"sessionId":"会话编号","taskId":"任务编号"}' --watch
 ./gooeshell-cli stop-task '{"sessionId":"会话编号","taskId":"任务编号"}'
 ./gooeshell-cli read-log '{"sessionId":"会话编号","path":"/var/log/app.log"}' --watch
 ./gooeshell-cli transfer-between-servers '{"sessionId":"源会话","targetSessionId":"目标会话","source":"/data/model.bin","destinationDir":"/srv/models","route":"auto"}'
+./gooeshell-cli list-transfers
+./gooeshell-cli wait-transfer '{"transferId":"传输编号","timeoutMs":30000}'
 ./gooeshell-cli read-transfer '{"transferId":"传输编号"}' --watch
 ./gooeshell-cli stop-transfer '{"transferId":"传输编号"}'
 ```
@@ -40,7 +43,7 @@ Windows 的命令行对 JSON 内双引号有不同的转义规则。可用 `@参
 
 标准输出是 JSON；`--watch` 每秒查询一次，逐条输出 NDJSON。日志 watch 将下一次偏移量与游标自动接上，不反复读取完整文件；任务 watch 读取最近终端滚动内容，可能重复出现。Ctrl+C 结束观察，不隐式停止远端后台任务；停止任务应调用 `stop-task`。
 
-`run-command`、完成的 `read-task` 返回实际命令退出码；没有退出状态时退出码为 2。调用失败返回 1，取消客户端返回 130。传输启动只表示进入队列；以 `read-transfer` 的最终状态为准。使用 `--help` 查看所有工具和参数说明，完整参数表见 [MCP](MCP.md)。
+`run-command`、完成的 `read-task` 返回实际命令退出码；没有退出状态时退出码为 2。调用失败返回 1，取消客户端返回 130。传输启动只表示进入队列。`wait-transfer` 完成返回 0，失败或传输取消返回 1，等待超时返回 2。超时后可用同一编号继续等待。使用 `--help` 查看所有工具和参数说明，完整参数表见 [MCP](MCP.md)。
 
 ## 体验与性能边界
 

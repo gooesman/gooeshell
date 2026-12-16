@@ -32,7 +32,7 @@ import {prepareWindowsUpdate,launchWindowsUpdate,type WindowsUpdatePlan} from '.
 import {encryptBackup,decryptBackup,validateBackupPassword} from './portable-backup';
 import {backupCatalog,readPortableConfig,collectPortableConfig,completeBackupKeyPassphrases,importPortableConfig,validatePortableConfig,type PortableConfig} from './portable-config';
 import type {UpdateAsset,UpdateRelease} from '../shared/update';
-import type {AppEvent,CredentialStatus,CredentialUpdate,FileListing,HostProfile,JumpHostProfile} from '../shared/types';
+import type {AppEvent,CredentialStatus,CredentialUpdate,FileListing,HostProfile,JumpHostProfile,TransferInfo} from '../shared/types';
 let win:BrowserWindow;let worker:Worker;let store:Store;let credentials:CredentialStore;let identities:IdentityStore;let localKeys:LocalKeyStore;let commands:CommandStore;let localPty:LocalPtyService;let shuttingDown=false;let workerAvailable=false;
 let identityWrites:Promise<unknown>=Promise.resolve();
 let mcpBridge:McpBridge|undefined;
@@ -562,6 +562,17 @@ if(primaryInstance)app.whenReady().then(async()=>{
     bridgeSessions.add(connected.id);return{...bridgeDescription(connected.id,connected.profile),reused:false};
    }finally{signal.removeEventListener('abort',cancel);}
   }
+  if(name==='list_transfers'){
+   const transfers:TransferInfo[]=await remote('listTransfers',args);
+   return transfers.map(({id,sessionId,targetSessionId,direction,sourceName,destinationName,name,state,done,total})=>
+    ({transferId:id,sessionId,targetSessionId,direction,sourceName,destinationName,name,state,done,total}));
+  }
+  if(name==='wait_transfer'){
+   const requestId=randomUUID(),cancel=()=>{void remote('cancelBridgeExec',requestId).catch(()=>{});};
+   signal.addEventListener('abort',cancel,{once:true});
+   try{return await remote('waitTransfer',{...args,requestId});}
+   finally{signal.removeEventListener('abort',cancel);}
+  }
   if(name==='read_transfer')return remote('readTransfer',args.transferId);
   if(name==='stop_transfer'){await remote('cancelTransfer',args.transferId);return{transferId:args.transferId,cancelRequested:true};}
   if(name==='transfer_file')return{transferId:await remote('transfer',args)};
@@ -574,7 +585,7 @@ if(primaryInstance)app.whenReady().then(async()=>{
   if(sessionProfiles.get(args.sessionId)!==profile)throw new Error('SSH 会话已断开，请重新连接');
   const requestId=randomUUID(),cancel=()=>{void remote('cancelBridgeExec',requestId).catch(()=>{});};
   signal.addEventListener('abort',cancel,{once:true});
-  const method=({start_task:'bridgeStartTask',read_task:'bridgeReadTask',stop_task:'bridgeStopTask',read_log:'bridgeReadLog'} as Record<string,string>)[name]||'bridgeExec';
+  const method=({start_task:'bridgeStartTask',list_tasks:'bridgeListTasks',read_task:'bridgeReadTask',stop_task:'bridgeStopTask',read_log:'bridgeReadLog'} as Record<string,string>)[name]||'bridgeExec';
   try{
    return await remote(method,{...args,requestId,password});
   }catch(error){

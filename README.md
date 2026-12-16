@@ -13,7 +13,7 @@
 
 GooeShell 是一款桌面终端工具，当前正式版面向 Windows x64。它把 SSH、本地终端、远程文件管理和文本编辑整合到可折叠的界面里：平时专注终端，需要时再展开文件区或命令库。
 
-当前源码版本：**1.5.13**。从 [Releases](https://github.com/gooesman/gooeshell/releases) 下载正式版。
+当前源码版本：**1.5.14**。从 [Releases](https://github.com/gooesman/gooeshell/releases) 下载正式版。
 
 ![GooeShell 终端与文件工作空间](docs/images/workspace.png)
 
@@ -80,7 +80,7 @@ macOS 与 Linux 用户可下载历史版本。1.5.7 提供 macOS arm64/x64 的 Z
 
 在 **设置 → AI 与 MCP** 中启用桥接，复制对应客户端配置。GooeShell 保持运行即可，不必把服务器密码写进 AI 客户端配置。
 
-MCP 与随程序附带的 CLI 支持连接、短命令、后台任务、日志与文件传输。后台任务可在服务器的 `gooeshell-ai` tmux 会话中查看；普通命令不需要 tmux。详情见 [MCP 使用说明](docs/MCP.md) 和 [CLI 使用说明](docs/CLI.md)。
+MCP 与随程序附带的 CLI 支持连接、短命令、后台任务、日志与文件传输。切换对话后，AI 可查找该账号的后台任务、列出近期传输并等待文件传完。后台任务可在服务器的 `gooeshell-ai` tmux 会话中查看；普通命令不需要 tmux。详情见 [MCP 使用说明](docs/MCP.md) 和 [CLI 使用说明](docs/CLI.md)。
 
 ## 配置与功能边界
 
