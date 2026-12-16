@@ -45,6 +45,14 @@ async function run(){
  await evalJs('document.querySelector(\'.titlebar [aria-label="设置"]\').click()');await click('更新与备份');
  phase='check and download';await click('检查更新');await until('document.body.innerText.includes("发现新版本 9.9.9")');
  await click('下载 '+assetName);await until('document.body.innerText.includes("更新包下载并校验完成")');assert.deepEqual(await fs.readFile(archive),payload);result.checks.update=true;
+ phase='retry check after download';
+ global.fetch=async()=>new Response('',{status:503});
+ await click('检查更新');await until('document.body.innerText.includes("HTTP 503")');
+ assert(!await evalJs('document.body.innerText.includes("发现新版本 9.9.9")||document.body.innerText.includes("下载 GooeShell-9.9.9")'));
+ phase='local version ahead of GitHub';
+ global.fetch=async()=>new Response(JSON.stringify({tag_name:'v1.4.0',draft:false,prerelease:false,html_url:root+'/tag/v1.4.0',assets:[]}));
+ await click('检查更新');await until('document.body.innerText.includes("本机版本 1.4.1 高于 GitHub 最新正式版 1.4.0")');
+ assert(!await evalJs('document.body.innerText.includes("HTTP 503")'));result.checks.recheck=true;
  phase='export';await scopeClick('备份范围','button','清空');
  await scopeClick('备份范围','summary','选择分组和连接');await scopeClick('备份范围','label','Demo group');
  await until('document.body.innerText.includes("引用了 1 个未选身份")');await scopeClick('备份范围','button','带上关联身份');

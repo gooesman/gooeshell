@@ -14,7 +14,7 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
  const [selected,setSelected]=useState(false),[importPassword,setImportPassword]=useState('');
  const [catalog,setCatalog]=useState<BackupCatalog|null>(null),[preview,setPreview]=useState<BackupCatalog|null>(null);
  const [exportScope,setExportScope]=useState<BackupSelection>(emptySelection),[importScope,setImportScope]=useState<BackupSelection>(emptySelection);
- const [exportFeedback,setExportFeedback]=useState(false);
+ const [feedback,setFeedback]=useState<'update'|'export'|'import'>('import');
  const [missingKeys,setMissingKeys]=useState<{id:string;label:string}[]>([]),[keyAnswers,setKeyAnswers]=useState<Record<string,string>>({});
  const [revision,setRevision]=useState(0);
  useEffect(()=>{
@@ -26,7 +26,8 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
  useEffect(()=>api.onEvent(event=>{if(event.type==='updateProgress')setProgress({received:event.received,total:event.total});}),[]);
  useEffect(()=>()=>{void api.discardConfigPreview();},[]);
  useEffect(()=>{onBusyChange(busy);return()=>onBusyChange(false);},[busy,onBusyChange]);
- const perform=async(fn:()=>Promise<void>,forExport=false)=>{setExportFeedback(forExport);setError('');setNotice('');setBusy(true);try{await fn();}catch(error){setError(message(error));}finally{setProgress(null);setBusy(false);}};
+ const perform=async(fn:()=>Promise<void>,section:typeof feedback='import')=>{setFeedback(section);setError('');setNotice('');setBusy(true);try{await fn();}catch(error){setError(message(error));}finally{setProgress(null);setBusy(false);}};
+ const feedbackMessage=<>{notice&&<p className="settings-description" role="status">{notice}</p>}{error&&<div className="form-error" role="alert">{error}</div>}</>;
  async function exportBackup(skipMissing:boolean){
    if(exportPassword!==exportConfirm)throw new Error('两次输入的备份密码不一致');
    const keyPassphrases=skipMissing?Object.fromEntries(missingKeys.map(key=>[key.id,''])):keyAnswers;
@@ -40,11 +41,15 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
  return <>
   <h3>检查更新</h3>
   <p className="settings-description">从官方 GitHub 获取正式版并校验下载文件。Windows 可确认退出后更新；macOS 和 Linux 请使用下载的更新包安装。</p>
-  <button className="button secondary" disabled={busy} onClick={()=>void perform(async()=>{setDownloaded(null);setRelease(await api.checkUpdate());})}>检查更新</button>
-  {release&&<div className="settings-description" aria-live="polite">{release.newer?`发现新版本 ${release.version}`:`当前已是最新版本（${release.version}）`}{release.newer&&release.assets.length===0&&'；该平台暂无可用更新包。'}</div>}
-  {release?.newer&&release.assets.map(asset=><button key={asset.name} className="button secondary" disabled={busy} style={{margin:'8px 8px 0 0'}} onClick={()=>void perform(async()=>{setDownloaded(null);setProgress({received:0,total:asset.size});const file=await api.downloadUpdate(asset.name);if(file){setDownloaded(file);setNotice('更新包下载并校验完成。');}})}>下载 {asset.name}</button>)}
+  <button className="button secondary" disabled={busy} onClick={()=>void perform(async()=>{setRelease(null);setDownloaded(null);setRelease(await api.checkUpdate());},'update')}>检查更新</button>
+  {release&&<div className="settings-description" aria-live="polite">
+   {release.newer?`发现新版本 ${release.version}（本机 ${release.current}）`:release.current===release.version?`当前已是最新版本（${release.current}）`:`本机版本 ${release.current} 高于 GitHub 最新正式版 ${release.version}，无需更新。`}
+   {release.newer&&release.assets.length===0&&'该平台暂无可用更新包。'}
+  </div>}
+  {release?.newer&&release.assets.map(asset=><button key={asset.name} className="button secondary" disabled={busy} style={{margin:'8px 8px 0 0'}} onClick={()=>void perform(async()=>{setDownloaded(null);setProgress({received:0,total:asset.size});const file=await api.downloadUpdate(asset.name);if(file){setDownloaded(file);setNotice('更新包下载并校验完成。');}},'update')}>下载 {asset.name}</button>)}
   {busy&&progress&&<div className="settings-description">下载中 {Math.floor(progress.received/progress.total*100)}% <button className="text-button" onClick={()=>void api.cancelUpdate()}>取消下载</button></div>}
-  {downloaded&&<div className="settings-description">{downloaded.canInstall&&<button className="button primary" disabled={busy} onClick={()=>void perform(async()=>{if(await api.installUpdate())setNotice('正在关闭；如取消退出，可再次尝试安装。');})}>安装并重启</button>} <button className="text-button" onClick={()=>void api.showInFolder(downloaded.file)}>在文件夹中显示更新包</button></div>}
+  {downloaded&&<div className="settings-description">{downloaded.canInstall&&<button className="button primary" disabled={busy} onClick={()=>void perform(async()=>{if(await api.installUpdate())setNotice('正在关闭；如取消退出，可再次尝试安装。');},'update')}>安装并重启</button>} <button className="text-button" onClick={()=>void api.showInFolder(downloaded.file)}>在文件夹中显示更新包</button></div>}
+  {feedback==='update'&&feedbackMessage}
   <h3 style={{marginTop:28}}>配置备份</h3>
   <p className="settings-description">选择要导出的内容，并设置备份密码。换电脑时可勾选 SSH 私钥文件。有私钥口令时也请勾选已保存的口令。背景图片仅保存路径。</p>
   {catalog&&<BackupScope catalog={catalog} value={exportScope} onChange={next=>{setExportScope(next);setMissingKeys([]);setKeyAnswers({});}} disabled={busy}/>}
@@ -55,9 +60,9 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
       value={keyAnswers[key.id]??''} onChange={e=>setKeyAnswers({...keyAnswers,[key.id]:e.target.value})}/></div>)}
   {missingKeys.length>0&&<p className="settings-description">要在新电脑上直接登录，请填这把私钥原来的口令。可以把口令一起备份，也可以只带走私钥文件。</p>}
   <button className="button secondary" disabled={busy||!catalog||!hasSelection(exportScope)||missingKeys.some(key=>!keyAnswers[key.id])}
-    onClick={()=>void perform(()=>exportBackup(false),true)}>{missingKeys.length?'验证口令并导出':'导出配置'}</button>
-  {missingKeys.length>0&&<button type="button" className="text-button" disabled={busy} onClick={()=>void perform(()=>exportBackup(true),true)}>保存备份，私钥口令以后再填</button>}
-  {exportFeedback&&notice&&<p className="settings-description" role="status">{notice}</p>}{exportFeedback&&error&&<div className="form-error" role="alert">{error}</div>}
+    onClick={()=>void perform(()=>exportBackup(false),'export')}>{missingKeys.length?'验证口令并导出':'导出配置'}</button>
+  {missingKeys.length>0&&<button type="button" className="text-button" disabled={busy} onClick={()=>void perform(()=>exportBackup(true),'export')}>保存备份，私钥口令以后再填</button>}
+  {feedback==='export'&&feedbackMessage}
   <h3 style={{marginTop:24}}>导入配置</h3>
   <p className="settings-description">选择备份文件，输入密码后可挑选要恢复的内容。连接、身份和命令将与本机记录合并。</p>
   <button className="button secondary" disabled={busy} onClick={()=>void perform(async()=>{setPreview(null);setImportScope(emptySelection);setImportPassword('');setSelected(await api.chooseConfig());})}>选择备份文件</button>{selected&&<span className="settings-description"> 已选择备份</span>}
@@ -81,6 +86,6 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
       } catch(error){await onImported();throw error;}
       finally {setCatalog(null);setRevision(previous=>previous+1);}
     })}>合并导入</button></>}
-  {!exportFeedback&&notice&&<p className="settings-description" role="status">{notice}</p>}{!exportFeedback&&error&&<div className="form-error" role="alert">{error}</div>}
+  {feedback==='import'&&feedbackMessage}
  </>;
 }

@@ -32,7 +32,7 @@ export function parseLatestRelease(value:unknown, current:string, platform:Updat
     if (item.state !== 'uploaded' || item.browser_download_url !== url || !Number.isSafeInteger(item.size) || (item.size as number) <= 0 || (item.size as number) > maxAssetBytes || typeof item.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/i.test(item.digest)) throw new Error('更新包信息或校验值无效');
     return [{name,url,size:item.size as number,sha256:item.digest.slice(7).toLowerCase()}];
   });
-  return {version:latest,page,notes:typeof data.body === 'string' ? data.body.slice(0,65536) : '',assets,newer};
+  return {current,version:latest,page,notes:typeof data.body === 'string' ? data.body.slice(0,65536) : '',assets,newer};
 }
 
 export async function checkForUpdate(current:string, platform:UpdatePlatform, arch:string, request:typeof fetch = fetch):Promise<UpdateRelease> {
