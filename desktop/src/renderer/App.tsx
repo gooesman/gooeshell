@@ -538,7 +538,12 @@ export default function App() {
     </div>}
     {transferMenu && menuTransfer && !context && !connectionMenu && <FileContextMenu x={transferMenu.x} y={transferMenu.y} label="传输任务操作" close={() => setTransferMenu(null)}>
       <div className="menu-caption">{menuTransfer.name}</div>
-      <button role="menuitem" disabled={busyTransfers.includes(menuTransfer.id) || ['completed', 'cancelled'].includes(menuTransfer.state)} onClick={() => { void controlTransfer(menuTransfer.id); setTransferMenu(null); }}>强制停止</button>
+      {menuTransfer.direction === 'download' && menuTransfer.state === 'completed' ?
+        <button role="menuitem" onClick={() => {
+          setTransferMenu(null);
+          void api.showInFolder(menuTransfer.destination).catch(error => notify(errorText(error), true));
+        }}>打开所在文件夹</button> :
+        <button role="menuitem" disabled={busyTransfers.includes(menuTransfer.id) || ['completed', 'cancelled'].includes(menuTransfer.state)} onClick={() => { void controlTransfer(menuTransfer.id); setTransferMenu(null); }}>强制停止</button>}
       <button role="menuitem" disabled={busyTransfers.includes(menuTransfer.id)} onClick={() => { void controlTransfer(menuTransfer.id, true); setTransferMenu(null); }}>删除任务</button>
     </FileContextMenu>}
     {context && <FileContextMenu x={context.x} y={context.y} close={() => setContext(null)}>

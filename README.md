@@ -13,7 +13,7 @@
 
 GooeShell 是一款桌面终端工具，当前正式版面向 Windows x64。它把 SSH、本地终端、远程文件管理和文本编辑整合到可折叠的界面里：平时专注终端，需要时再展开文件区或命令库。
 
-当前源码版本：**1.5.15**。从 [Releases](https://github.com/gooesman/gooeshell/releases) 下载正式版。
+当前源码版本：**1.5.16**。从 [Releases](https://github.com/gooesman/gooeshell/releases) 下载正式版。
 
 ![GooeShell 终端与文件工作空间](docs/images/workspace.png)
 

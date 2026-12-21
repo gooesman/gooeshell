@@ -26,6 +26,7 @@ test('App explorer manages files with explicit targets and independent terminal 
   assert.equal(result.checks.serverTransferUsesExplicitTargetAndQueue,true);
   assert.equal(result.checks.transferFiltersAndAiTarget,true);
   assert.equal(result.checks.transferOriginsAndNames,true);
+  assert.equal(result.checks.revealCompletedDownloads,true);
   assert.equal(result.checks.compactLightTransfers,true);
   assert.equal(result.checks.directoryTrackingRecoversAfterForegroundPermission,true);
   for (const name of ['downloadDirectoryPickerKeepsTarget', 'packedDownloadUsesChosenDirectory']) assert.equal(result.checks[name], true, name);

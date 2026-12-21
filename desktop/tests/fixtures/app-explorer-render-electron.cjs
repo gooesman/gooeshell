@@ -524,12 +524,34 @@ async function run() {
   await setVerification(undefined, 'direct', 'completed');
   result.checks.archiveVerificationAndStageChangesStayCurrent = true;
 
+  phase = 'only completed downloads reveal the saved item in its local folder';
+  await openTransfersWithoutToasts();
+  const hasReveal = () => evaluate('[...document.querySelectorAll(".context-menu button")].some(button => button.textContent === "打开所在文件夹")');
+  await context(transferRow(metricsId));
+  assert.equal(await hasReveal(), true, 'completed MCP download');
+  await click('打开所在文件夹', '.context-menu');
+  assert.equal(await evaluate(visible('.context-menu')), false);
+  assert.equal(await evaluate(visible(transferRow(metricsId))), true);
+  assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt']);
+  const packedDownloadRow = transferRow(queuedIds.at(-1));
+  await mouse(packedDownloadRow + ' button[aria-haspopup="menu"]');
+  await click('打开所在文件夹', '.context-menu');
+  assert.equal(await evaluate(visible('.context-menu')), false);
+  assert.equal(await evaluate(visible(packedDownloadRow)), true);
+  assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt', archiveDownloadDir + '\\alpha.txt']);
+  await context(transferRow(queuedIds[2]));
+  assert.equal(await hasReveal(), false, 'completed upload');
+  await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}))');
+  await until(() => evaluate('!document.querySelector(".context-menu")'), 'close upload menu');
+
   phase = 'task context menu stops work and deletes only queue entries';
   const removesBeforeTaskActions = (await mutationCalls('removeFile')).length;
   await openTransfersWithoutToasts();
   const stoppedId = 'fixture-force-stop-transfer';
   await addTransfer(stoppedId);
-  await context(transferRow(stoppedId)); await click('强制停止', '.context-menu');
+  await context(transferRow(stoppedId));
+  assert.equal(await hasReveal(), false, 'unfinished download');
+  await click('强制停止', '.context-menu');
   await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(transferRow(stoppedId) + ' .transfer-status.cancelled')}))`), 'force stop state');
   assert.equal((await mutationCalls('cancelTransfer')).at(-1).request.id, stoppedId);
   result.checks.transferTaskMenuStopsWork = true;
@@ -552,7 +574,10 @@ async function run() {
   await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(transferRow(stoppedId) + ' .transfer-status.failed')}))`), 'failed task');
   await openTransfersWithoutToasts();
   const cancelsBeforeFailedDelete = (await mutationCalls('cancelTransfer')).length;
-  await context(transferRow(stoppedId)); await click('删除任务', '.context-menu');
+  await context(transferRow(stoppedId));
+  assert.equal(await hasReveal(), false, 'failed download');
+  result.checks.revealCompletedDownloads = true;
+  await click('删除任务', '.context-menu');
   await until(() => evaluate(`!document.querySelector(${JSON.stringify(transferRow(stoppedId))})`), 'failed task removed');
   assert.equal((await mutationCalls('cancelTransfer')).length, cancelsBeforeFailedDelete);
   assert.equal((await mutationCalls('removeFile')).length, removesBeforeTaskActions, 'task controls must not delete source or destination files');

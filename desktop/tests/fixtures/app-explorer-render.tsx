@@ -96,6 +96,7 @@ api.externalEditAction = async request => {
   else if (['upload', 'reload', 'retry'].includes(request.action)) control.external = control.external.map(edit => ({ ...edit, state: 'watching', message: '已回传；继续监测保存' }));
   control.emit({ type: 'externalEdits', edits: [...control.external] });
 };
+api.showInFolder = async path => { calls.push({ method: 'showInFolder', request: { path } }); };
 api.transfer = async request => {
   calls.push({ method: 'transfer', request: { ...request } });
   const name = request.source.split(/[\\/]/).at(-1)!, separator = request.direction === 'upload' ? '/' : '\\';
