@@ -106,8 +106,12 @@ test('MCP stdio bridge authenticates locally, validates calls and revokes in-fli
   await client.connect(transport);
   assert.equal(client.getInstructions(),GOOESHELL_MCP_INSTRUCTIONS,'the MCP initialize handshake supplies the full guide');
   const tools=(await client.listTools()).tools;
-  assert.deepEqual(tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app','bridge_status']);
-  for(const name of ['list_tasks','list_transfers','wait_transfer','bridge_status']){
+  assert.deepEqual(tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','run_commands','start_task','list_tasks','read_task','wait_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','pause_transfer','stop_transfer','stop_transfers','show_in_app','bridge_status']);
+  for(const name of ['run_commands','pause_transfer','stop_transfers']){
+    assert.equal(tools.find(tool=>tool.name===name)?.annotations?.readOnlyHint,false,name);
+    assert.ok(GOOESHELL_MCP_INSTRUCTIONS.includes(name),name);
+  }
+  for(const name of ['list_tasks','list_transfers','wait_task','wait_transfer','bridge_status']){
     assert.equal(tools.find(tool=>tool.name===name)?.annotations?.readOnlyHint,true,name);
     assert.ok(GOOESHELL_MCP_INSTRUCTIONS.includes(name),name);
   }

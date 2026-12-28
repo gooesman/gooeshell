@@ -9,6 +9,8 @@ export interface BridgeCommand {
 }
 export interface BridgeCommandResult {
   stdout: string; stderr: string; exitCode: number | null; signal: string | null; truncated: boolean;
+  stdoutTail?: string; stderrTail?: string;
+  errorLines?: {stream:'stdout'|'stderr';text:string}[];
 }
 export interface BridgeTaskStart {sessionId:string;command:string;cwd?:string;sudo:boolean;}
 export interface BridgeTaskRead {sessionId:string;taskId:string;tailLines:number;}

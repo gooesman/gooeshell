@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import { setTimeout as waitToReconnect } from 'node:timers/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -385,6 +386,31 @@ export class SshService {
     });
   }
 
+  private monitorBridge(session: Session, client: Client, recover: boolean) {
+    const lost = async (error?: Error) => {
+      if (session.closed || session.terminalClient !== client) return;
+      session.terminalClient = undefined;
+      if (!recover || !session.fingerprint || session.profile.jumpHost || this.stopped) {
+        this.finishSession(session, error ? `SSH 连接出错：${message(error)}` : 'SSH 连接已关闭');
+        return;
+      }
+      client.destroy();
+      try {
+        await waitToReconnect(1000, undefined, { signal: session.abort.signal });
+        // openClient checks the original fingerprint before accepting the transport.
+        const next = await this.openClient(session);
+        if (session.closed || this.stopped) { next.destroy(); return; }
+        session.terminalClient = next;
+        this.monitorBridge(session, next, false);
+        this.emit({ type: 'notice', message: `已恢复 MCP 连接「${session.profile.name}」，中断的命令不会重发。` });
+      } catch (failure) {
+        this.finishSession(session, `MCP 连接恢复失败：${message(failure)}`);
+      }
+    };
+    client.once('close', () => void lost());
+    client.once('error', error => void lost(error));
+  }
+
   private async openClient(session: Session, operationSignal?: AbortSignal): Promise<Client> {
     const signal = operationSignal ? AbortSignal.any([session.abort.signal, operationSignal]) : session.abort.signal;
     if (session.closed || this.stopped || signal.aborted) throw new Error('连接已关闭');
@@ -540,8 +566,7 @@ export class SshService {
       const client = await this.openClient(session);
       session.terminalClient = client;
       if(request.bridgeOnly){
-        client.on('close',()=>this.finishSession(session,'SSH 连接已关闭'));
-        client.on('error',error=>this.finishSession(session,`SSH 连接出错：${message(error)}`));
+        this.monitorBridge(session, client, request.autoReconnect === true);
         return{id:session.id,profile:{...profile}};
       }
       const shell = await new Promise<ClientChannel>((resolve, reject) => {

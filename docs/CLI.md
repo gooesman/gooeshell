@@ -25,16 +25,21 @@ macOS / Linux 的参数示例：
 ./gooeshell-cli list-connections
 ./gooeshell-cli connect '{"connectionId":"连接编号"}'
 ./gooeshell-cli run-command '{"sessionId":"会话编号","command":"uname -a","sudo":false}'
+./gooeshell-cli run-commands '{"sessionIds":["会话甲","会话乙"],"command":"uname -a"}'
 ./gooeshell-cli start-task '{"sessionId":"会话编号","command":"journalctl -f --no-pager","sudo":true}'
 ./gooeshell-cli list-tasks '{"sessionId":"会话编号"}'
 ./gooeshell-cli read-task '{"sessionId":"会话编号","taskId":"任务编号"}' --watch
+./gooeshell-cli wait-task '{"sessionId":"会话编号","taskId":"任务编号","timeoutMs":30000}'
 ./gooeshell-cli stop-task '{"sessionId":"会话编号","taskId":"任务编号"}'
 ./gooeshell-cli read-log '{"sessionId":"会话编号","path":"/var/log/app.log"}' --watch
 ./gooeshell-cli transfer-between-servers '{"sessionId":"源会话","targetSessionId":"目标会话","source":"/data/model.bin","destinationDir":"/srv/models","route":"auto"}'
 ./gooeshell-cli list-transfers
 ./gooeshell-cli wait-transfer '{"transferId":"传输编号","timeoutMs":30000}'
 ./gooeshell-cli read-transfer '{"transferId":"传输编号"}' --watch
+./gooeshell-cli pause-transfer '{"transferId":"传输编号","paused":true}'
+./gooeshell-cli pause-transfer '{"transferId":"传输编号","paused":false}'
 ./gooeshell-cli stop-transfer '{"transferId":"传输编号"}'
+./gooeshell-cli stop-transfers '{"transferIds":["传输甲","传输乙"]}'
 ```
 
 Windows 的命令行对 JSON 内双引号有不同的转义规则。可用 `@参数文件.json` 传参，避免嵌套转义；文件只填写普通工具参数，不填写密码。例如创建 `{ "sessionId": "会话编号", "command": "uname -a" }` 后运行：
@@ -46,6 +51,12 @@ Windows 的命令行对 JSON 内双引号有不同的转义规则。可用 `@参
 标准输出是 JSON；`--watch` 每秒查询一次，逐条输出 NDJSON。日志 watch 将下一次偏移量与游标自动接上，不反复读取完整文件；任务 watch 读取最近终端滚动内容，可能重复出现。Ctrl+C 结束观察，不隐式停止远端后台任务；停止任务应调用 `stop-task`。
 
 `run-command`、完成的 `read-task` 返回实际命令退出码；没有退出状态时退出码为 2。调用失败返回 1，取消客户端返回 130。传输启动只表示进入队列。`wait-transfer` 完成返回 0，失败或传输取消返回 1，等待超时返回 2。超时后可用同一编号继续等待。使用 `--help` 查看所有工具和参数说明，完整参数表见 [MCP](MCP.md)。
+
+`run-commands` 在 1–4 个指定的在线会话并发执行同一短命令，不使用托管 sudo。按输入顺序查看 `results`。所有会话退出码均为 0 时 CLI 返回 0，有调用错误或非零退出码时返回 1，其余未能确认退出码时返回 2。单条或批量命令截断时，结合 `stdoutTail`、`stderrTail` 和 `errorLines` 核对输出。
+
+`wait-task` 一次等待最多 50 秒，默认 30 秒，返回一个 JSON 对象。任务退出后返回实际退出码，超时或无法确认退出状态时返回 2。按 Ctrl+C 只取消等待，仍可用原任务编号继续。
+
+`pause-transfer` 支持普通上传和下载。返回值的 `individuallyPaused` 表示单项设置，`paused` 表示实际状态。解除单项暂停不会恢复全局暂停的队列。`stop-transfers` 只取消明确列出的 1–100 个不同编号。有任一项请求未发出时返回 1。全部发出后返回 0，需再用 `list-transfers` 或 `wait-transfer` 确认最终状态。
 
 ## 体验与性能边界
 

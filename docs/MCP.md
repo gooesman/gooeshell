@@ -44,11 +44,13 @@ fsutil hardlink list "$env:APPDATA\gooeshell\mcp-bridge.json"
 | `list_sessions` | 无 | 当前 SSH 会话编号；`source=terminal` 属于普通终端，`source=mcp` 属于桥接 |
 | `list_connection_options` | 无 | 可用于新建连接的分组和共享登录身份的编号、名称、用户名及密码是否已保存，不包含密码 |
 | `create_connection` | `host`；可选 `name`、`port`、`username`、`auth`、`privateKeyPath`、`loginIdentityId`、`groupId`、`icon`、`encoding`、`favorite`、`shellIntegration` 和 `jumpHost` | 保存 SSH 连接并返回编号与 `created`；默认不加入侧边栏，不建立连接 |
-| `connect` | `connectionId`；可选 `hostKeyPolicy`：`once`（默认）或 `save` | 优先复用同配置的已连接会话；否则使用保存的身份在后台建立连接 |
-| `run_command` | `sessionId`、`command`；可选 `cwd`、`sudo`、`timeoutMs` | `stdout`、`stderr`、`exitCode`、`signal`、`truncated` |
+| `connect` | `connectionId`；可选 `autoReconnect` 和 `hostKeyPolicy`：`once`（默认）或 `save` | 优先复用同配置的已连接会话；否则使用保存的身份在后台建立连接 |
+| `run_command` | `sessionId`、`command`；可选 `cwd`、`sudo`、`timeoutMs` | `stdout`、`stderr`、`exitCode`、`signal`、`truncated`。截断时附末尾与错误摘录 |
+| `run_commands` | `sessionIds`（1–4 个不同的在线会话）、`command`，可选 `cwd`、`timeoutMs` | 各会话执行同一短命令，按输入顺序返回 `results`，不提供托管 sudo |
 | `start_task` | `sessionId`、`command`；可选 `cwd`、`sudo` | `taskId`、使用的任务后端、当前状态与退出码；tmux 模式另有窗口编号 |
 | `list_tasks` | `sessionId` | 列出当前服务器和账号保留的后台任务，返回 `tasks` 和 `truncated` |
 | `read_task` | `sessionId`、`taskId`；可选 `tailLines`（默认 200，范围 1–1000） | `running` / `finishing` / `exited` / `unknown`、`exitCode`、`signal`、最近合并输出及截断标记 |
+| `wait_task` | `sessionId`、`taskId`，可选 `tailLines`、`timeoutMs`（默认 30000，范围 100–50000 毫秒） | 等到退出、状态未知或等待超时，返回最近一次任务状态和 `timedOut` |
 | `stop_task` | `sessionId`、`taskId` | 停止受管任务并等待真实退出；早期未启用托管停止的任务需手动停止 |
 | `read_log` | `sessionId`、绝对 `path`；可选 `offset`、`cursor`、`maxBytes` | 最多 16 KiB 的 UTF-8 增量、下一偏移量、游标、EOF 和轮转 / 截断重置状态 |
 | `read_remote_text` | `sessionId`、绝对 `path`；可选 `encoding` | 读取远程文本、版本、编码、BOM 与换行信息 |
@@ -59,13 +61,21 @@ fsutil hardlink list "$env:APPDATA\gooeshell\mcp-bridge.json"
 | `list_transfers` | 可选 `sessionId`、`transferIds` | 默认返回任务列表，按任一端会话筛选。传入编号数组时返回批量进度和任务明细 |
 | `read_transfer` | `transferId` | 传输、校验、速度和路线状态；保留全部进行中和最近结束的 200 项 |
 | `wait_transfer` | `transferId`，可选 `timeoutMs`（默认 30000，范围 100–50000 毫秒） | 等到完成、失败、取消或本次等待超时，返回 `read_transfer` 详情和 `timedOut` |
+| `pause_transfer` | `transferId`、`paused` | `true` 请求暂停，`false` 解除单项暂停，返回当前传输详情 |
 | `stop_transfer` | `transferId` | 请求取消；之后使用 `read_transfer` 确认结束 |
+| `stop_transfers` | `transferIds`（1–100 个不同编号） | 仅请求取消指定任务，按输入顺序在 `results` 中返回每个编号和 `cancelRequested` |
 | `show_in_app` | `kind=transfer` 与 `transferId` | 打开传输管理并定位到指定记录 |
 | `bridge_status` | 无 | 检查桥接连接、桌面端版本 `appVersion` 和当前适配器版本 `adapterVersion`。旧桌面端不支持时 `appVersion` 和 `versionMatch` 为 null |
 
 批量传输的所有路径使用同一会话、方向和目标目录。把 `transfer_file` 返回的 `{ "transferIds": [...] }` 原样交给 `list_transfers`，结果包含 `transfers` 明细、四类计数、已传字节、总字节和当前总速度。排队时总大小可能为 null。检查 `missing` 了解缺失或已过期的编号，每个任务仍可单独等待或停止。桌面端的暂停队列也适用于 MCP 上传下载，`paused` 表示任务已暂停。
 
-桥接允许同时 8 个传输等待和 8 个普通操作，另为状态检查、会话列表、传输查询和取消保留 2 个名额。长任务使用 tmux 时，`read_task` 在 64 KiB 上限内保留任务状态和最新输出，`truncated=true` 表示有内容被截断。使用 UTF-8 时，`run_command` 会舍去截断处不完整的末尾字符，`read_task` 会舍去保留片段开头的残缺字节。
+单项暂停只支持普通上传和下载，包括排队中的普通传输。压缩传输、服务器间传输和已结束的任务会返回错误。`individuallyPaused` 表示单项设置，`paused` 表示实际暂停状态。任务需要到达可暂停的位置才会停下。队列整体暂停时，解除单项暂停仍须等待队列恢复。
+
+批量取消时，已结束、找不到或无法取消的任务返回 `cancelRequested=false` 和 `error`，其他任务继续处理。`cancelRequested=true` 表示已发出请求，用 `list_transfers` 或 `wait_transfer` 核实最终状态。若调用中断，先核对原有编号再决定是否重试。
+
+桥接允许同时 8 个等待请求（传输和后台任务共享）和 8 个普通操作，另为状态检查、会话列表、传输查询和控制保留 2 个名额。长任务使用 tmux 时，`read_task` 在 64 KiB 上限内保留任务状态和最新输出，`truncated=true` 表示有内容被截断。使用 UTF-8 时，`run_command` 会舍去截断处不完整的末尾字符，`read_task` 会舍去保留片段开头的残缺字节。
+
+需要断线恢复时，给 `connect` 传 `autoReconnect: true`。仅新建的直连后台 SSH 会话会启用，返回 `recoveryArmed: true`。复用已有会话、跳板连接不会因这次请求开启恢复。首次掉线后等待 1 秒，沿用原会话身份、校验本次连接的指纹，最多重连一次。恢复成功仍使用原 `sessionId`。中断的命令不会自动重发，先检查执行结果或查询原任务再决定是否重试。主动断开或退出应用会取消等待。
 
 AI 通过 `connect` 建立新连接时默认使用 `hostKeyPolicy=once`：自动接受目标服务器和跳板机给出的指纹，本次不核验已保存指纹，也不保存新指纹。仅当用户明确要求持久保存时使用 `hostKeyPolicy=save`；它会接受并保存本次目标服务器及跳板机指纹，已有不同记录会被替换。为了确保保存实际生效，`save` 会建立新的桥接连接，而不复用已有会话。**自动接受指纹不能验证服务器身份，可能将登录凭据交给冒充服务器；同一会话的后续连接仍会检查指纹是否改变。**普通桌面连接的确认方式和已有地址策略不受影响。没有可用密码时会返回 `AUTH_REQUIRED`，请在应用中连接或保存该连接的凭据，再重试；不用把密码写进聊天内容。
 
@@ -95,11 +105,17 @@ AI 可以使用 `read_remote_text` 读取目标文件，然后使用返回的 `r
 
 每次 `run_command` 使用同一 SSH 连接上的独立执行通道和新的 `/bin/sh`。普通终端的当前输入、目录和环境变量不会被这一通道接管。需要指定目录时传入 `cwd`；本版面向有 `/bin/sh` 的远程服务器，不操作本地终端。
 
-命令默认最长执行 30 秒，可设置 100–60,000 毫秒。stdout 与 stderr 合计保留至多 64 KiB，超过后 `truncated=true`；大日志可使用 `read_log` 按偏移量持续读取。退出码非零仍作为命令结果返回；启动、超时、取消和连接错误才是工具调用错误。没有收到远端退出状态时 `exitCode=null`，不猜测成功。
+命令默认最长执行 30 秒，可设置 100–60,000 毫秒。`stdout` 与 `stderr` 合计保留开头至多 64 KiB。超过后 `truncated=true`，另附 `stdoutTail` 和 `stderrTail`（各最多 4096 个 UTF-16 码元），可能与开头重叠。`errorLines` 按常见中英文报错词提取最多 8 条线索，每条包含来源 `stream` 和摘录 `text`，可能漏报或误报。大日志可使用 `read_log` 按偏移量持续读取。退出码非零仍作为命令结果返回，启动、超时、取消和连接错误才是工具调用错误。没有收到远端退出状态时 `exitCode=null`，不猜测成功。
+
+用户已授权在多台服务器上执行同一命令时，先用 `list_sessions` 核对目标，再调用 `run_commands`，例如 `{"sessionIds":["会话甲","会话乙"],"command":"uname -a"}`。桥接只对指定的在线会话并行执行，不建立新连接，也不自动重试。每项含 `sessionId` 和单条命令结果，调用失败的项改为返回 `error`。逐项检查退出码。部分失败时避免重跑已成功的命令，连接中断时先核对实际影响。
 
 `sudo=true` 使用 GooeShell 保存的登录密码或独立 sudo 密码；没有保存密码时尝试服务器已有的免密授权。密码经独立 SSH 标准输入传入，不出现在命令参数中。被授权命令的 stdin 固定为空，避免 sudo 已缓存时把未读取的密码传给命令。本版不提供交互式输入，也不向 tmux 既有窗格的密码提示自动填入密码。
 
 ## 后台任务与安全 sudo
+
+等待任务结束可直接调用 `wait_task`。桥接收到同一会话的查询或停止结果后会唤醒等待者。远端分离的任务没有常驻通知通道，桥接另按 1 秒、2 秒、随后每 4 秒核对状态。支持进度的 MCP 客户端传入 `progressToken` 后，通过 `notifications/progress` 收到等待开始与结束消息，数字代表等待阶段，不代表命令完成百分比。
+
+返回 `timedOut=true` 时可用原编号继续等待。超时前没有收到任何状态时，返回 `state=unknown` 和 `exitCode=null`。取消调用只结束等待，停止任务请单独调用 `stop_task`。进度通知只在本次调用期间发送，客户端离线后可重新连接并查询原任务。
 
 新对话或 SSH 重连后，用 `list_sessions` 确认当前会话，再调用 `list_tasks`，传入该会话的 `sessionId`。它会同时查找该账号保留的 tmux 任务和受管进程，优先显示运行中和收尾中的任务，最多返回 100 条。`truncated=true` 表示列表不完整。列表只含编号、运行方式、状态和退出信息，用 `read_task` 核对输出，避免重复启动。
 

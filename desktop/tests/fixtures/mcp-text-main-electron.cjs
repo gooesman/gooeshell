@@ -75,6 +75,16 @@ async function run(){
   const queued=await tool('list_transfers',batch);
   assert.equal(queued.active,2);assert.equal(queued.total,null);
   for(const transferId of batch.transferIds)assert.equal((await tool('read_transfer',{transferId})).paused,true);
+  const transferId=batch.transferIds[0];
+  const individual=await tool('pause_transfer',{transferId,paused:true});
+  assert.equal(individual.individuallyPaused,true);
+  assert.equal((await tool('list_transfers',batch)).transfers.find(row=>row.transferId===transferId).individuallyPaused,true);
+  const resumed=await tool('pause_transfer',{transferId,paused:false});
+  assert.notEqual(resumed.individuallyPaused,true);assert.equal(resumed.paused,true,'global pause still applies');
+  const extra=await tool('transfer_file',{sessionId:session.id,direction:'download',source:['/cancel-1','/cancel-2'],destinationDir:batchDir});
+  const stopped=await tool('stop_transfers',extra);
+  assert.deepEqual(stopped.results.map(row=>row.cancelRequested),[true,true]);
+  assert.equal((await tool('list_transfers',extra)).cancelled,2);
   await call('pauseTransfers',false);
   for(const transferId of batch.transferIds)assert.equal((await tool('wait_transfer',{transferId})).state,'completed');
   assert.equal(await fs.readFile(path.join(batchDir,'ai-upload.txt'),'utf8'),'AI transfer fixture');

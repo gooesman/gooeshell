@@ -62,7 +62,7 @@ export interface LocalSessionInfo { kind: 'local'; id: string; tabId?: string; n
 export type SessionInfo = SshSessionInfo | LocalSessionInfo;
 export interface LocalShellInfo { id: string; name: string; path?: string; available: boolean; isDefault: boolean; }
 export interface CreateLocalSessionRequest { shell?: string; cwd?: string; cols?: number; rows?: number; }
-export interface ConnectRequest { profile: HostProfile; password?: string; passphrase?: string; skipHostKeyVerification?: boolean; credentials?: CredentialUpdate; attemptId?: string; jumpPassword?: string; jumpPassphrase?: string; skipJumpHostKeyVerification?: boolean; bridgeOnly?: boolean; bridgeHostKeyDecision?: 'once' | 'save'; }
+export interface ConnectRequest { profile: HostProfile; password?: string; passphrase?: string; skipHostKeyVerification?: boolean; credentials?: CredentialUpdate; attemptId?: string; jumpPassword?: string; jumpPassphrase?: string; skipJumpHostKeyVerification?: boolean; bridgeOnly?: boolean; autoReconnect?: boolean; bridgeHostKeyDecision?: 'once' | 'save'; }
 export interface FileEntry {
   name: string; path: string; type: 'directory' | 'file' | 'symlink';
   size: number; modified: number; mode?: number; owner?: string; group?: string;

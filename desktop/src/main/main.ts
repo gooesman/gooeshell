@@ -453,7 +453,7 @@ if(primaryInstance)app.whenReady().then(async()=>{
      const effectiveProfile={...profile,...(skipHostKeyVerification?{rememberHost:false}:{}),...(profile.jumpHost&&skipJumpHostKeyVerification?{jumpHost:{...profile.jumpHost,rememberHost:false}}:{})};
      if(attempt.cancelled)throw new Error('CONNECTION_CANCELLED: 已取消连接');
      attempt.started=true;
-     const connected=await remote('connect',{profile:effectiveProfile,password,passphrase,skipHostKeyVerification,attemptId,jumpPassword,jumpPassphrase,skipJumpHostKeyVerification,bridgeOnly:value.bridgeOnly===true,bridgeHostKeyDecision});
+     const connected=await remote('connect',{profile:effectiveProfile,password,passphrase,skipHostKeyVerification,attemptId,jumpPassword,jumpPassphrase,skipJumpHostKeyVerification,bridgeOnly:value.bridgeOnly===true,autoReconnect:value.autoReconnect===true,bridgeHostKeyDecision});
      if(attempt.cancelled){await remote('disconnect',connected.id);throw new Error('CONNECTION_CANCELLED: 已取消连接');}
      if(closedSessions.has(connected.id))throw new Error('服务器在连接完成前关闭了终端，请重新连接。');
      sessionProfiles.set(connected.id,profile);
@@ -559,20 +559,21 @@ if(primaryInstance)app.whenReady().then(async()=>{
    const stored=(await store.connections()).find(profile=>profile.id===args.connectionId);if(!stored)throw new Error('保存的连接不存在，请在 Gooeshell 中先保存连接');
    const profile=(await resolveIdentityMetadata(identities,[stored]))[0];
    const existing=[...sessionProfiles].find(([,live])=>live.id===profile.id&&connectionConfigurationIdentity(live)===connectionConfigurationIdentity(profile));
-   if(existing&&args.hostKeyPolicy!=='save')return{...bridgeDescription(...existing),reused:true};
+   if(existing&&args.hostKeyPolicy!=='save')return{...bridgeDescription(...existing),reused:true,...(args.autoReconnect?{recoveryArmed:false}:{})};
    const attemptId=randomUUID();const cancel=()=>{void invoke('cancelConnect',[attemptId]).catch(()=>{});};
    signal.addEventListener('abort',cancel,{once:true});
    try{
-    signal.throwIfAborted();const connected=await invoke('connect',[{profile,attemptId,bridgeOnly:true,bridgeHostKeyDecision:args.hostKeyPolicy}]);
+    const autoReconnect=args.autoReconnect===true&&!profile.jumpHost;
+    signal.throwIfAborted();const connected=await invoke('connect',[{profile,attemptId,bridgeOnly:true,autoReconnect,bridgeHostKeyDecision:args.hostKeyPolicy}]);
     if(signal.aborted){await remote('disconnect',connected.id);signal.throwIfAborted();}
-    bridgeSessions.add(connected.id);return{...bridgeDescription(connected.id,connected.profile),reused:false};
+    bridgeSessions.add(connected.id);return{...bridgeDescription(connected.id,connected.profile),reused:false,...(args.autoReconnect?{recoveryArmed:autoReconnect}:{})};
    }finally{signal.removeEventListener('abort',cancel);}
   }
   if(name==='list_transfers'){
    const transfers:TransferInfo[]=await remote('listTransfers',{sessionId:args.sessionId});
    const ids = args.transferIds && new Set<string>(args.transferIds);
-   const rows = transfers.filter(t => !ids || ids.has(t.id)).map(({id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total,paused,bytesPerSecond})=>
-    ({transferId:id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total,paused,bytesPerSecond}));
+   const rows = transfers.filter(t => !ids || ids.has(t.id)).map(({id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total,paused,individuallyPaused,bytesPerSecond})=>
+    ({transferId:id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total,paused,individuallyPaused,bytesPerSecond}));
    if (!ids) return rows;
    for (const row of rows) ids.delete(row.transferId);
    const count = (state: TransferInfo['state']) => rows.filter(t => t.state === state).length;
@@ -589,6 +590,7 @@ if(primaryInstance)app.whenReady().then(async()=>{
    finally{signal.removeEventListener('abort',cancel);}
   }
   if(name==='read_transfer')return remote('readTransfer',args.transferId);
+  if(name==='pause_transfer')return remote('pauseTransfer',args.transferId,args.paused);
   if(name==='stop_transfer'){await remote('cancelTransfer',args.transferId);return{transferId:args.transferId,cancelRequested:true};}
   if(name==='transfer_file'){
    if(Array.isArray(args.source))return{transferIds:await remote('transferBatch',args)};

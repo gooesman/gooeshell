@@ -197,7 +197,11 @@ try {
   assert.match(instructions,/start_task[\s\S]*read_task[\s\S]*read_log[\s\S]*show_in_app（kind=transfer/,'Packaged MCP must explain task, log and transfer tools');
   assert.doesNotMatch(instructions,/kind=(activity|task|log)/,'Packaged MCP must not direct clients to the removed activity panel');
   const toolNames=(await mcpClient.listTools()).tools.map(tool=>tool.name);
-  assert.deepEqual(toolNames,['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app','bridge_status']);
+  assert.deepEqual(toolNames,['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','run_commands','start_task','list_tasks','read_task','wait_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','pause_transfer','stop_transfer','stop_transfers','show_in_app','bridge_status']);
+  const offlineBatch=await mcpClient.callTool({name:'run_commands',arguments:{sessionIds:['isolated-missing'],command:'true'}});
+  assert.equal(offlineBatch.isError,undefined);
+  const [offline]=JSON.parse(offlineBatch.content[0].text).results;
+  assert.equal(offline.sessionId,'isolated-missing');assert.match(offline.error,/会话已断开/);
   const bridgeStatus=await mcpClient.callTool({name:'bridge_status',arguments:{}});
   assert.equal(bridgeStatus.isError,undefined);
   assert.deepEqual(JSON.parse(bridgeStatus.content[0].text),{connected:true,appVersion:version,adapterVersion:version,versionMatch:true});

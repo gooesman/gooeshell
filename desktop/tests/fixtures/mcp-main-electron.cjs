@@ -147,6 +147,10 @@ async function run(){
   report.checks.descriptorRecovery=true;
   const result=await tool('run_command',{sessionId:reused.id,command:"printf 'MCP_中文\\n'; printf 'stderr\\n' >&2; exit 7"});
   assert.equal(result.stdout,'MCP_中文\n');assert.equal(result.stderr,'stderr\n');assert.equal(result.exitCode,7);assert.equal(foreground,'');assert.equal(authentications,1);
+  const batch=await tool('run_commands',{sessionIds:[reused.id,'missing-fixture'],command:"printf 'MCP_中文\\n'; printf 'stderr\\n' >&2; exit 7"});
+  assert.equal(batch.results[0].sessionId,reused.id);assert.equal(batch.results[0].exitCode,7);
+  assert.equal(batch.results[0].stdout,'MCP_中文\n');assert.match(batch.results[1].error,/会话已断开/);
+  assert.equal(authentications,1);report.checks.batchCommands=true;
   phase='command output is returned directly without opening an AI activity panel';
   const streaming=await tool('run_command',{sessionId:reused.id,command:'AI_STREAM_TEST'});
   assert.equal(streaming.stdout,'AI_STREAM_FIRST_END');assert.equal(streaming.exitCode,0);
@@ -184,6 +188,8 @@ async function run(){
     const ok=await finished(await tool('start_task',{sessionId:reused.id,command:"printf 'FALLBACK_中文\\n'; exit 0",cwd:linuxRoot+"/dir's 中文"}));
     assert.equal(ok.backend,'process');assert.equal(ok.exitCode,0);assert.match(ok.output,/FALLBACK_中文/);assert.match(ok.logPath,/\.gooeshell\/tasks\//);
     const failed=await finished(await tool('start_task',{sessionId:reused.id,command:"printf 'FALLBACK_ERROR\\n' >&2; exit 7"}));assert.equal(failed.exitCode,7);assert.match(failed.output,/FALLBACK_ERROR/);
+    const waited=await tool('wait_task',{sessionId:reused.id,taskId:failed.taskId,timeoutMs:5000});
+    assert.equal(waited.timedOut,false);assert.equal(waited.exitCode,7);assert.equal(waited.backend,'process');
     const running=await tool('start_task',{sessionId:reused.id,command:"printf 'FALLBACK_LIVE\\n'; /bin/sleep 30"});assert.equal(running.backend,'process');
     await until(async()=>{
       const live=await tool('read_task',{sessionId:reused.id,taskId:running.taskId});

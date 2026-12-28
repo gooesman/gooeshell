@@ -16,13 +16,45 @@ export function executeBridgeCommand(client:Client,request:BridgeCommand,encodin
   // Redirect inside the privileged shell: a cached/NOPASSWD sudo must never
   // leave an unread password available on the user's command stdin.
   const command=request.sudo?'sudo '+(password===undefined?'-n':'-S -p \'\'')+' -- /bin/sh -c '+quote(script):'/bin/sh -c '+quote(script);
-  return executeBridgeChannel(client,command,encoding,signal,request.timeoutMs,request.sudo&&password!==undefined?Buffer.from(password+'\n','utf8'):undefined);
+  return executeBridgeChannel(client,command,encoding,signal,request.timeoutMs,request.sudo&&password!==undefined?Buffer.from(password+'\n','utf8'):undefined,'command');
 }
-export function executeBridgeChannel(client:Client,command:string,encoding:string,signal:AbortSignal,timeoutMs:number,input?:Buffer,output:'head'|'taskTail'='head'):Promise<BridgeCommandResult>{
+
+// Keep extra excerpts separate from the original stream prefixes and from
+// structured helper responses, whose stdout must remain parseable.
+function commandExcerpts(encoding:string){
+  const errorLines:NonNullable<BridgeCommandResult['errorLines']>=[];
+  const stream=(name:'stdout'|'stderr')=>{
+    const decoder=iconv.getDecoder(encoding);
+    let tail='',pending='';
+    const inspect=(line:string)=>{
+      const index=line.search(/\b(?:errors?|fatal|failed|failure|panic|traceback|exception|denied|not found|no space left)\b|错误|失败|异常|拒绝访问|空间不足/i);
+      if(index<0)return;
+      const start=Math.max(0,index-128);
+      const text=line.slice(start,start+512).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g,'');
+      errorLines.push({stream:name,text});
+      if(errorLines.length>8)errorLines.shift();
+    };
+    return {
+      append(data:Buffer){
+        const text=decoder.write(data);
+        tail=(tail+text).slice(-4096);
+        const lines=(pending+text).split(/[\r\n]/);
+        pending=lines.pop()!.slice(-1024);
+        for(const line of lines)inspect(line);
+      },
+      finish(){inspect(pending);return tail.replace(/^[\udc00-\udfff]/,'');},
+    };
+  };
+  const stdout=stream('stdout'),stderr=stream('stderr');
+  return {stdout,stderr,finish:()=>({stdoutTail:stdout.finish(),stderrTail:stderr.finish(),errorLines})};
+}
+
+export function executeBridgeChannel(client:Client,command:string,encoding:string,signal:AbortSignal,timeoutMs:number,input?:Buffer,output:'head'|'taskTail'|'command'='head'):Promise<BridgeCommandResult>{
   signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
     let stream:ClientChannel|undefined,settled=false,bytes=0,exitCode:number|null=null,exitSignal:string|null=null;
     const stdout:Buffer[]=[],stderr:Buffer[]=[],truncated=new Set<Buffer[]>();
+    let excerpts:ReturnType<typeof commandExcerpts>|undefined;
     const decode=(chunks:Buffer[])=>{
       const buffer=Buffer.concat(chunks);
       if(encoding!=='utf8'||!truncated.has(chunks))return iconv.decode(buffer,encoding);
@@ -40,12 +72,18 @@ export function executeBridgeChannel(client:Client,command:string,encoding:strin
       clearTimeout(timer);
       signal.removeEventListener('abort',abort);
       if(error){stream?.destroy();reject(error);return;}
-      resolve({stdout:decode(stdout),stderr:decode(stderr),exitCode,signal:exitSignal,truncated:truncated.size>0});
+      resolve({stdout:decode(stdout),stderr:decode(stderr),exitCode,signal:exitSignal,truncated:truncated.size>0,
+        ...(truncated.size&&excerpts?excerpts.finish():{})});
     };
     const abort=()=>finish(new Error('MCP 命令已取消；已启动的受管后台任务会继续运行'));
     const timer=setTimeout(()=>finish(new Error('命令执行超时；后台任务请使用 start_task，并通过 read_task 确认状态')),timeoutMs);
     const append=(chunks:Buffer[],data:Buffer)=>{
       const take=Math.min(data.length,65536-bytes);
+      if(output==='command'&&!excerpts&&take<data.length){
+        excerpts=commandExcerpts(encoding);
+        excerpts.stdout.append(Buffer.concat(stdout));excerpts.stderr.append(Buffer.concat(stderr));
+      }
+      if(excerpts)(chunks===stdout?excerpts.stdout:excerpts.stderr).append(data);
       if(take)chunks.push(Buffer.from(data.subarray(0,take)));
       bytes+=take;
       if(take===data.length)return;

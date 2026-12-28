@@ -20,7 +20,12 @@ test('bridge commands reuse SSH authentication, isolate foreground input and bou
         lastCommand=info.command;lastInput='';const stream=accept();stream.on('data',bytes=>lastInput+=bytes.toString());
         stream.on('end',()=>{
           if(info.command.includes('HOLD'))return;
-          if(info.command.includes('UTF8_STDERR'))stream.stderr.write('x'.repeat(65531)+'\uFFFD😀');
+          if(info.command.includes('DIAGNOSTICS')){
+            stream.write('开始\n'+'z'.repeat(70000)+'\nFAT');
+            stream.write('AL: 数据库连接失败\n'+'y'.repeat(10000)+'\n最后一行😀');
+            stream.stderr.write('permission denied\n'+ 'w'.repeat(9000)+'结束');
+          }
+          else if(info.command.includes('UTF8_STDERR'))stream.stderr.write('x'.repeat(65531)+'\uFFFD😀');
           else if(info.command.includes('UTF8_LIMIT'))stream.write('x'.repeat(65535)+'中');
           else if(info.command.includes('BULK'))stream.write(Buffer.alloc(100000,65));
           else{stream.write('中文 output\n');stream.stderr.write('stderr\n');}
@@ -50,6 +55,12 @@ test('bridge commands reuse SSH authentication, isolate foreground input and bou
   assert.equal(cut.truncated,true);assert.equal(cut.stdout.length,65535);assert.equal(cut.stdout.at(-1),'x');
   const cutError=await service.bridgeExec({...request,requestId:'cut-error',command:'UTF8_STDERR'});
   assert.equal(cutError.truncated,true);assert.equal(cutError.stderr.slice(-2),'x\uFFFD');
+  const long=await service.bridgeExec({...request,requestId:'diagnostics',command:'DIAGNOSTICS'});
+  assert.ok(long.stdout.startsWith('开始\n'));assert.equal(long.exitCode,7);assert.equal(long.truncated,true);
+  assert.ok(long.stdoutTail?.endsWith('最后一行😀'));assert.ok(long.stderrTail?.endsWith('结束'));
+  assert.ok(long.stdoutTail.length<=4096&&long.stderrTail.length<=4096);
+  assert.ok(long.errorLines?.some(line=>line.stream==='stdout'&&line.text==='FATAL: 数据库连接失败'));
+  assert.ok(long.errorLines?.some(line=>line.stream==='stderr'&&line.text==='permission denied'));
   assert.equal(eventTypes.has('aiOutput'),false,'command output stays on the MCP channel');
   await assert.rejects(service.bridgeExec({...request,requestId:'timeout',command:'HOLD',timeoutMs:100}),/超时/);
   const cancellation=service.bridgeExec({...request,requestId:'cancel',command:'HOLD'});await new Promise(resolve=>setTimeout(resolve,50));service.cancelBridgeExec('cancel');await assert.rejects(cancellation,/取消/);
@@ -58,4 +69,23 @@ test('bridge commands reuse SSH authentication, isolate foreground input and bou
   const background=await service.connect({profile,password:'isolated-secret',bridgeOnly:true});assert.equal(shells,1,'MCP background connections do not create an unused interactive shell');
   assert.equal((await service.bridgeExec({...request,sessionId:background.id,requestId:'background'})).exitCode,7);
   await service.disconnect(background.id);assert.equal((await service.bridgeExec({...request,requestId:'survives'})).exitCode,7);
+  const recovery = await service.connect({profile,password:'isolated-secret',bridgeOnly:true,autoReconnect:true});
+  const live = service['sessions'].get(recovery.id)!;
+  const first = live.terminalClient!;
+  const before = authentications;
+  first.destroy();
+  for (let i=0; i<120 && (!live.terminalClient || live.terminalClient===first) && !live.closed; i++)
+    await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(live.closed,false,'a dropped MCP transport should recover');
+  assert.equal(authentications,before+1);
+  assert.equal((await service.bridgeExec({...request,sessionId:recovery.id,requestId:'recovered'})).exitCode,7);
+  live.terminalClient!.destroy();
+  for (let i=0; i<120 && !live.closed; i++) await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(live.closed,true,'a second drop must not start a reconnect loop');
+  const cancelled = await service.connect({profile,password:'isolated-secret',bridgeOnly:true,autoReconnect:true});
+  service['sessions'].get(cancelled.id)!.terminalClient!.destroy();
+  await new Promise(resolve=>setTimeout(resolve,40));
+  await service.disconnect(cancelled.id);
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  assert.equal(authentications,before+2,'disconnect during backoff prevents a new login');
 });
