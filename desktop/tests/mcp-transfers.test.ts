@@ -58,13 +58,16 @@ test('timeout returns the latest progress and cancelling a single waiter does no
   assert.deepEqual(await remaining, { ...service.readTransfer('active'), timedOut: false });
 });
 
-test('a terminal result reaches existing waiters even if it immediately expires from history', async () => {
+test('a result reaches waiters and remains queryable until 200 newer results finish', async () => {
   const { service, record, wait } = fixture();
   record('first');
   const pending = wait('first');
   for (let i = 0; i < 200; i++) record(String(i));
   record('first', { state: 'completed', done: 100 });
   assert.equal((await pending).state, 'completed');
+  assert.equal(service.readTransfer('first').state, 'completed');
+  assert.equal(service.listTransfers({}).length, 201);
+  for (let i = 0; i < 200; i++) record(String(i), { state: 'completed', done: 100 });
   assert.throws(() => service.readTransfer('first'), /过期/);
   assert.equal(service.listTransfers({}).length, 200);
 });

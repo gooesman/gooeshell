@@ -14,7 +14,7 @@ import LocalTerminalLauncher from './LocalTerminalLauncher';
 import { isSshSession, isLocalSession, sessionName, sessionEncoding, sessionAddress } from '../shared/sessions';
 import CommandSidebar from './CommandSidebar';
 import TransferWorkspace, { activeTransferStates } from './TransferWorkspace';
-import { downloadHistoryEnabled, readDownloadHistory, saveDownloadHistory } from './download-history';
+import { downloadHistoryEnabled, readDownloadHistory, saveDownloadHistory, updateTransferRows } from './download-history';
 import { terminalBackground } from './terminal-theme';
 import { sameConnection } from '../shared/connections';
 import './workspace.css';
@@ -277,13 +277,7 @@ export default function App() {
     if (event.type !== 'transfer') return;
     const transfer = event.transfer;
     if (deletedTransfers.current.has(transfer.id)) return;
-    setTransfers(previous => {
-      const index = previous.findIndex(item => item.id === transfer.id);
-      if (index < 0) return [transfer, ...previous];
-      const next = [...previous];
-      next[index] = transfer;
-      return next;
-    });
+    setTransfers(previous => updateTransferRows(previous, transfer));
     if (transfer.state === 'completed') {
       transferRequests.current.delete(transfer.id);
       const side = transfer.direction === 'download' ? 'local' : 'remote';

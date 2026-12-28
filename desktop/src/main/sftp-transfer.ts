@@ -104,6 +104,10 @@ async function localWrite(handle: FileHandle, buffer: Buffer, position: number, 
   }
 }
 
+function checkPartialLinks(stat: LocalStats): void {
+  if (stat.nlink > 1) throw new Error('本地 .part 与其他文件存在硬链接，已停止下载，请检查断点或改用新目标');
+}
+
 type PausePoint = () => Promise<void> | undefined;
 async function downloadContents(
   local: FileHandle, sftp: SFTPWrapper, remote: Buffer, offset: number, size: number,
@@ -135,7 +139,11 @@ async function downloadContents(
       const slot = pending.shift()!;
       await slot.ready;
       const paused = pausePoint?.();
-      if (paused) await paused;
+      if (paused) {
+        await paused;
+        cancelled(signal);
+        checkPartialLinks(await local.stat());
+      }
       cancelled(signal);
       if (failed) throw failure;
       await localWrite(local, slot.buffer, slot.position, slot.length);
@@ -431,13 +439,24 @@ async function upload(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tran
       position += count; info.done = completedBefore + position; emit();
     }
     progress.phase('checking');
+    // A renamed file stays accessible through its old handle. Verify the pathname we will publish.
+    await remoteClose(sftp, remote); remote = undefined;
+    cancelled(signal);
+    const candidate = await remoteStat(sftp, partial);
+    if (!candidate?.isFile() || candidate.isSymbolicLink() || candidate.size !== before.size) throw new Error('远程 .part 已改变，未发布目标文件');
+    remote = await sftpCall<Buffer>(cb => sftp.open(partial, 'r', cb));
     const verified = await verify(local, sftp, remote, partial, before.size, signal, info, emit, 'final', remoteHash);
     const after = verified?.localAfter ?? await local.stat();
     const remoteAfter = verified?.remoteAfter ?? await sftpCall<Stats>(cb => sftp.fstat(remote!, cb));
     if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || remoteAfter.size !== before.size) throw new Error('文件在传输/校验期间改变，保留 .part');
     await remoteClose(sftp, remote); remote = undefined;
     cancelled(signal);
-    if (await remoteStat(sftp, item.destination)) throw new Error('目标文件已被另一个任务创建，保留 .part');
+    const [target, current] = await Promise.all([remoteStat(sftp, item.destination), remoteStat(sftp, partial)]);
+    if (target) throw new Error('目标文件已被另一个任务创建，保留 .part');
+    if (!current?.isFile() || current.isSymbolicLink() || current.size !== remoteAfter.size || current.mtime !== remoteAfter.mtime) {
+      throw new Error('远程 .part 在校验后改变，未发布目标文件');
+    }
+    cancelled(signal);
     // Standard SFTP v3 rename does not overwrite. Do not use posix-rename extension.
     await new Promise<void>((resolve, reject) => sftp.rename(partial, item.destination, error => error ? reject(error) : resolve()));
   } finally {
@@ -451,18 +470,21 @@ async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tr
   const existing = await localStat(partial);
   if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error('本地 .part 不是普通文件');
   if (existing && !resume) throw new Error('已有 .gooeshell.part；请选择“校验后续传”，或改用新目标');
+  if (existing) checkPartialLinks(existing);
   const offset = existing ? validateSize(existing.size) : 0;
   if (offset > item.size) throw new Error('本地 .part 比远程源文件大，请改用新目标');
   const local = await fs.open(partial, existing ? 'r+' : 'wx+');
   let remote: Buffer | undefined;
   try {
     const opened = await local.stat();
+    checkPartialLinks(opened);
     if (existing && (existing.ino !== opened.ino || existing.dev !== opened.dev || existing.size !== opened.size)) throw new Error('.part 在打开时发生变化');
     remote = await sftpCall<Buffer>(cb => sftp.open(item.source, 'r', cb));
     const before = await sftpCall<Stats>(cb => sftp.fstat(remote!, cb));
     if (!before.isFile() || before.size !== item.size) throw new Error('远程源文件在准备任务后发生变化');
     progress.phase('checking');
-    await verify(local, sftp, remote, item.source, offset, signal, info, emit, 'resume', remoteHash);
+    const prefix = await verify(local, sftp, remote, item.source, offset, signal, info, emit, 'resume', remoteHash);
+    if (prefix) checkPartialLinks(prefix.localAfter);
     const completedBefore = info.done;
     info.done += offset; progress.phase('transferring');
     await downloadContents(local, sftp, remote, offset, before.size, signal,
@@ -472,6 +494,7 @@ async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tr
     const verified = await verify(local, sftp, remote, item.source, before.size, signal, info, emit, 'final', remoteHash);
     const after = verified?.remoteAfter ?? await sftpCall<Stats>(cb => sftp.fstat(remote!, cb));
     const currentPath = await fs.lstat(partial);
+    checkPartialLinks(currentPath);
     if (before.size !== after.size || before.mtime !== after.mtime || currentPath.ino !== opened.ino || currentPath.dev !== opened.dev || currentPath.size !== before.size) throw new Error('文件在传输/校验期间改变，保留 .part');
     cancelled(signal);
     // Atomic no-replace publication on NTFS/ext4. Retain .part on unsupported FS.

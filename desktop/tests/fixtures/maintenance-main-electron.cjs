@@ -42,6 +42,9 @@ async function run(){
  await call('saveGroup',{id:'fixture-group',name:'Demo group',order:0,icon:'cloud'});
  await call('saveConnection',{profile:{...profile,id:'second',name:'Second server',host:'second.invalid',groupId:'fixture-group',loginIdentityId:identity.id},favorite:true});
  await call('setHostKeyPreference',{host:'fixture.invalid',port:22,skipVerification:true});
+ const command={id:'fixture-command',groupId:'fixture-commands',name:'Demo',command:'echo demo',description:'Backup note',mode:'insert',confirmBeforeRun:true,order:0};
+ await call('saveCommandGroup',{id:command.groupId,name:'Demo commands',order:0});
+ await call('saveCommand',command);
  await evalJs('document.querySelector(\'.titlebar [aria-label="设置"]\').click()');await click('更新与备份');
  phase='check and download';await click('检查更新');await until('document.body.innerText.includes("发现新版本 9.9.9")');
  await click('下载 '+assetName);await until('document.body.innerText.includes("更新包下载并校验完成")');assert.deepEqual(await fs.readFile(archive),payload);result.checks.update=true;
@@ -54,6 +57,7 @@ async function run(){
  await click('检查更新');await until('document.body.innerText.includes("本机版本 1.4.1 高于 GitHub 最新正式版 1.4.0")');
  assert(!await evalJs('document.body.innerText.includes("HTTP 503")'));result.checks.recheck=true;
  phase='export';await scopeClick('备份范围','button','清空');
+ await scopeClick('备份范围','label','命令库');
  await scopeClick('备份范围','summary','选择分组和连接');await scopeClick('备份范围','label','Demo group');
  await until('document.body.innerText.includes("引用了 1 个未选身份")');await scopeClick('备份范围','button','带上关联身份');
  await scopeClick('备份范围','summary','选择身份');
@@ -89,6 +93,7 @@ async function run(){
  assert.equal(await fs.readFile(secretFile,'utf8'),JSON.stringify(bad));await fs.writeFile(secretFile,originalCredentials);
  await fs.unlink(keyFile);
  assert(!(await fs.readFile(backup,'utf8')).includes('fixture-secret'));await call('deleteConnection',profile.id);await call('deleteConnection','second');await call('deleteLoginIdentity',identity.id);await call('setHostKeyPreference',{host:'fixture.invalid',port:22,skipVerification:false});assert.equal((await call('connections')).connections.length,0);
+ await call('saveCommand',{...command,confirmBeforeRun:false});
  phase='wrong password';await click('选择备份文件');await until('Boolean(document.querySelector("#backup-import-password"))');await fill('#backup-import-password','wrong-passphrase');await click('验证并预览');await until('document.body.innerText.includes("备份密码错误或文件已损坏")');assert.equal((await call('connections')).connections.length,0);
  phase='import';await fill('#backup-import-password','fixture-passphrase');await click('验证并预览');await until(`Boolean(${scope('恢复范围')})`);assert(!((await evalJs(`${scope('恢复范围')}.innerText`)).includes('快捷键与鼠标')));
  await scopeClick('恢复范围','summary','选择分组和连接');await scopeClick('恢复范围','label','Demo group');
@@ -96,6 +101,11 @@ async function run(){
  await scopeClick('恢复范围','label','SSH 私钥文件');
  await scopeClick('恢复范围','label','长期保存的密码');await scopeClick('恢复范围','label','跳过指纹验证设置');await click('合并导入');await until('document.body.innerText.includes("导入完成：新增 1 个连接")');
  const imported=(await call('connections')).connections[0];assert.equal(imported.host,'fixture.invalid');assert.equal((await call('credentialStatus',imported)).hasPassphrase,true);assert.notEqual(imported.privateKeyPath,keyFile);assert.equal(await fs.readFile(imported.privateKeyPath,'utf8'),keyPair.private);assert.equal((await call('initial')).hostKeyPreferences[0].skipVerification,true);assert.equal((await call('listLoginIdentities')).identities.length,0);result.checks.backup=true;
+ phase='command merge';await until('document.body.innerText.includes("新增 1 条命令，跳过 0 条已有命令")');
+ await click('选择备份文件');await until('Boolean(document.querySelector("#backup-import-password"))');await fill('#backup-import-password','fixture-passphrase');await click('验证并预览');
+ await scopeClick('恢复范围','button','清空');await scopeClick('恢复范围','label','命令库');await click('合并导入');
+ await until('document.body.innerText.includes("新增 0 条命令，跳过 1 条已有命令")');
+ assert.deepEqual((await call('commandLibrary')).commands.map(item=>item.confirmBeforeRun),[false,true]);
  phase='keyboard only';await fs.rename(backup,path.join(dir,'connection-backup.gsbak'));
  const original=(await call('initial')).settings;
  await call('saveSettings',{...original,copyOnSelect:true,shortcuts:{...original.shortcuts,paste:'Alt+V'}});

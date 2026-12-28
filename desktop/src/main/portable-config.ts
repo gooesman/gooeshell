@@ -281,10 +281,28 @@ export async function importPortableConfig(config:PortableConfig,store:Store,ide
       const sameOwner = local && (!original || connectionConfigurationIdentity(original)===connectionConfigurationIdentity(local));
       connectionIds.set(ownerId,sameOwner ? ownerId : 'orphan:'+createHash('sha256').update(ownerId).digest('hex'));
     }
-    for(const group of source.commands.groups){const connectionId=group.connectionId?connectionIds.get(group.connectionId):undefined,existing=existingCommands.groups.find(item=>item.id===group.id);const next=existing&&existing.name===group.name&&existing.connectionId===connectionId?existing.id:existing?randomUUID():group.id;commandIds.set(group.id,next);if(!existing||next!==existing.id)await commands.saveGroup({...group,id:next,...(connectionId?{connectionId}:{})});}
-    for(const command of source.commands.commands){const groupId=commandIds.get(command.groupId)!,existing=existingCommands.commands.find(item=>item.id===command.id);if(existing&&existing.groupId===groupId&&existing.name===command.name&&existing.command===command.command)continue;await commands.saveCommand({...command,id:existing?randomUUID():command.id,groupId});}
+    for(const group of source.commands.groups){
+      const connectionId=group.connectionId?connectionIds.get(group.connectionId):undefined;
+      const existing=existingCommands.groups.find(item=>item.id===group.id);
+      const matches=(item:CommandLibrary['groups'][number])=>item.name===group.name&&item.connectionId===connectionId;
+      const match=existing&&(matches(existing)?existing:existingCommands.groups.find(matches));
+      const next=match?.id??(existing?randomUUID():group.id);
+      commandIds.set(group.id,next);
+      if(!match)await commands.saveGroup({...group,id:next,connectionId});
+    }
+    // A previous merge can assign a new ID. Compare the command in its resolved group, independent of local ordering.
+    const variant=(item:CommandLibrary['commands'][number])=>JSON.stringify([item.groupId,item.name,item.command,item.description,item.mode,item.confirmBeforeRun]);
+    const variants=new Set(existingCommands.commands.map(variant)),existingIds=new Set(existingCommands.commands.map(item=>item.id));
+    let commandsAdded=0;
+    for(const command of source.commands.commands){
+      const mapped={...command,groupId:commandIds.get(command.groupId)!};
+      if(variants.has(variant(mapped)))continue;
+      if(existingIds.has(mapped.id))mapped.id=randomUUID();
+      await commands.saveCommand(mapped);
+      commandsAdded++;
+    }
     if(selection.settings.length)await store.mergeSettings(source.settings);
     for(const preference of source.hostKeyPreferences)await store.setHostKeyPreference(preference);
-    return{added,skipped,privateKeys:Object.keys(source.privateKeys??{}).length,identities:source.identities.length,groups:source.groups.length,commands:source.commands.commands.length};
+    return{added,skipped,privateKeys:Object.keys(source.privateKeys??{}).length,identities:source.identities.length,groups:source.groups.length,commandsAdded,commandsSkipped:source.commands.commands.length-commandsAdded};
   }catch(error){throw new Error(`导入未全部完成（已添加 ${added} 个连接，跳过 ${skipped} 个）；原有连接未覆盖。${error instanceof Error?error.message:String(error)}`);}
 }

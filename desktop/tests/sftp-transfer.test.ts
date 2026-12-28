@@ -63,6 +63,32 @@ test('real SSH/SFTP transfers with verified resume and no overwrite', { skip: re
     await transfer('download', 'resume-down.bin');
     assert.deepEqual(await fs.readFile(path.join(local, 'resume-down.bin')), bytes);
   });
+  await t.test('upload checks bytes at the partial pathname after the writer closes', async () => {
+    const name = 'replaced.bin', partial = path.join(remote, name + '.gooeshell.part');
+    const data = bytes.subarray(0, 128 * 1024), replacement = Buffer.from(data);
+    replacement[0] ^= 0xff;
+    await fs.writeFile(path.join(local, name), data);
+    const close = sftp.close;
+    let replaced = false;
+    sftp.close = (handle, callback) => close.call(sftp, handle, error => {
+      if (error || replaced) return callback(error);
+      replaced = true;
+      void fs.writeFile(partial, replacement).then(() => callback(), callback);
+    });
+    try { await assert.rejects(transfer('upload', name), /不一致/); }
+    finally { sftp.close = close; }
+    await assert.rejects(fs.stat(path.join(remote, name)), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readFile(partial), replacement);
+  });
+  await t.test('a linked download partial leaves the other file intact', async () => {
+    const name = 'linked.bin', keep = path.join(local, 'keep.bin'), prefix = bytes.subarray(0, 1024);
+    await fs.writeFile(path.join(remote, name), bytes);
+    await fs.writeFile(keep, prefix);
+    await fs.link(keep, path.join(local, name + '.gooeshell.part'));
+    await assert.rejects(transfer('download', name), /硬链接/);
+    await assert.rejects(fs.stat(path.join(local, name)), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readFile(keep), prefix);
+  });
   await t.test('upload and download speed exclude a nearly complete resume prefix and verification reads', async () => {
     const prefix = bytes.length - 256;
     for (const direction of ['upload', 'download'] as const) {

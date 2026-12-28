@@ -3,6 +3,18 @@ import type { TransferInfo } from '../shared/types';
 type HistoryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const key = 'gooeshell.download-history.v1';
 
+export function updateTransferRows(previous: TransferInfo[], transfer: TransferInfo): TransferInfo[] {
+  const index = previous.findIndex(item => item.id === transfer.id);
+  if (index < 0) return [transfer, ...previous];
+  const next = [...previous];
+  next[index] = transfer;
+  if (index > 0 && transfer.direction === 'download' && transfer.state === 'completed' && previous[index].state !== 'completed') {
+    next.splice(index, 1);
+    next.unshift(transfer);
+  }
+  return next;
+}
+
 // An empty array means the user opted in but has no downloads. No key means disabled.
 function load(storage?: HistoryStorage): unknown[] | undefined {
   try {

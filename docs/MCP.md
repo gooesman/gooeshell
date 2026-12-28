@@ -54,10 +54,10 @@ fsutil hardlink list "$env:APPDATA\gooeshell\mcp-bridge.json"
 | `read_remote_text` | `sessionId`、绝对 `path`；可选 `encoding` | 读取远程文本、版本、编码、BOM 与换行信息 |
 | `write_remote_text` | `sessionId`、`path`、`text`、`encoding`、`expectedRevision`；可选 `bom` | 创建或完整保存远程文本；版本不一致时拒绝覆盖 |
 | `edit_remote_text` | `sessionId`、`path`、`expectedRevision`、`oldText`、`newText`；可选 `encoding` | 精确替换一处原文，保留其余内容和编码；原文必须恰好出现一次 |
-| `transfer_file` | `sessionId`、`direction`、`source`、`destinationDir`，可选 `resume`、`mode` | 单路径返回 `transferId`，1–100 个不同路径的数组按输入顺序返回 `transferIds` |
+| `transfer_file` | `sessionId`、`direction`、`source`、`destinationDir`，可选 `resume`、`mode` | 单路径返回 `transferId`，本机和远端均要求绝对路径，1–100 个不重复的来源组成的数组按输入顺序返回 `transferIds` |
 | `transfer_between_servers` | `sessionId`、`targetSessionId`、绝对 `source`、绝对 `destinationDir`；可选 `route` | 直推 / 反向拉取进入队列，返回 `transferId` |
 | `list_transfers` | 可选 `sessionId`、`transferIds` | 默认返回任务列表，按任一端会话筛选。传入编号数组时返回批量进度和任务明细 |
-| `read_transfer` | `transferId` | 传输、校验、速度和路线状态；最近 200 项在程序运行期间保留 |
+| `read_transfer` | `transferId` | 传输、校验、速度和路线状态；保留全部进行中和最近结束的 200 项 |
 | `wait_transfer` | `transferId`，可选 `timeoutMs`（默认 30000，范围 100–50000 毫秒） | 等到完成、失败、取消或本次等待超时，返回 `read_transfer` 详情和 `timedOut` |
 | `stop_transfer` | `transferId` | 请求取消；之后使用 `read_transfer` 确认结束 |
 | `show_in_app` | `kind=transfer` 与 `transferId` | 打开传输管理并定位到指定记录 |
@@ -77,7 +77,7 @@ AI 通过 `connect` 建立新连接时默认使用 `hostKeyPolicy=once`：自动
 
 ## 在窗口中查看文件传输
 
-新对话可用 `list_transfers` 找回 `transferId`。仅限本次 GooeShell 运行期间的传输。记录超过 200 条时优先淘汰已结束的任务，界面清除的记录可能短暂保留在查询结果中。等大文件传完时用 `wait_transfer`。若 `timedOut=true`，可用原编号继续等，超时或取消等待不会停止传输。只有 `state=completed` 表示传输成功。
+新对话可用 `list_transfers` 找回 `transferId`。仅限本次 GooeShell 运行期间的传输。进行中的任务单独保留，结束的任务按结束顺序保留最近 200 条，界面清除的记录可能短暂保留在查询结果中。等大文件传完时用 `wait_transfer`。若 `timedOut=true`，可用原编号继续等，超时或取消等待不会停止传输。只有 `state=completed` 表示传输成功。
 
 顶部的 **传输管理** 汇总手动和 MCP 发起的传输。`list_transfers`、`read_transfer` 和 `wait_transfer` 返回的 `origin` 标明本次发起方式，`manual` 表示手动，`mcp` 表示通过 MCP。用户要看某条传输时，调用 `show_in_app`，传入 `{"kind":"transfer","transferId":"返回的任务编号"}`。右上角的悬浮列表会切回“全部”并定位到该行。收起列表后任务继续运行。用 `read_transfer` 核对实际状态。
 

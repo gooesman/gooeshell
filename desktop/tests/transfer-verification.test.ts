@@ -157,6 +157,63 @@ test('a paused transfer stops between chunks, and resumes in order without losin
   }
 });
 
+test('upload checks the actual partial after a pause even if the replacement has matching size and mtime', async t => {
+  const data = contents(2 * CHUNK), partial = '/remote/file.bin.gooeshell.part';
+  for (const replacement of [Buffer.from('other'), Buffer.alloc(data.length, 42)]) {
+    const f = await fixture(t, 'upload', data);
+    await assert.rejects(performSftpTransfer(f.sftp.wrapper, f.request, f.info, f.abort.signal, () => {}, 'fixture', undefined, async () => {
+      if (f.info.done !== CHUNK) return;
+      // A rename preserves the writer's open handle but changes what a pathname resolves to.
+      const moved = '/remote/moved', original = f.sftp.node(partial);
+      f.sftp.nodes.set(moved, original);
+      for (const [handle, name] of f.sftp.handles) if (name === partial) f.sftp.handles.set(handle, moved);
+      f.sftp.nodes.set(partial, { bytes: replacement, mtime: original.mtime + 1 });
+    }), /改变|变化|不一致/);
+    await f.assertUnpublished();
+    assert.deepEqual(await f.partial(), replacement);
+    assert.equal(f.sftp.handles.size, 0);
+  }
+});
+
+test('upload refuses to publish a partial replaced after final verification', async t => {
+  const f = await fixture(t, 'upload', contents(5 * CHUNK));
+  const replacement = Buffer.from('other');
+  const close = f.sftp.close.bind(f.sftp);
+  f.sftp.close = (handle, callback) => close(handle, (error, value) => {
+    const check = f.info.verification;
+    if (check?.stage === 'final' && check.done === check.total) f.sftp.put('/remote/file.bin.gooeshell.part', replacement);
+    callback(error, value);
+  });
+  await assert.rejects(f.run(f.hash), /改变|变化|不一致/);
+  await f.assertUnpublished();
+  assert.deepEqual(await f.partial(), replacement);
+  assert.equal(f.sftp.handles.size, 0);
+});
+
+test('download never appends to a partial linked to another local file', async t => {
+  const data = contents(2 * CHUNK), prefix = data.subarray(0, CHUNK);
+  const f = await fixture(t, 'download', data, prefix);
+  const keep = path.join(f.root, 'keep.bin');
+  await fs.link(path.join(f.root, 'file.bin.gooeshell.part'), keep);
+  await assert.rejects(f.run(), /硬链接/);
+  await f.assertUnpublished();
+  assert.deepEqual(await fs.readFile(keep), prefix);
+  assert.deepEqual(await f.partial(), prefix);
+  await fs.unlink(keep);
+  await f.run();
+  assert.deepEqual(await f.result(), data);
+});
+
+test('a download rechecks hard links before writing again after a pause', async t => {
+  const data = contents(3 * CHUNK), f = await fixture(t, 'download', data);
+  const keep = path.join(f.root, 'keep.bin');
+  await assert.rejects(performSftpTransfer(f.sftp.wrapper, f.request, f.info, f.abort.signal, () => {}, 'fixture', undefined, () => {
+    if (f.info.done === CHUNK) return fs.link(path.join(f.root, 'file.bin.gooeshell.part'), keep);
+  }), /硬链接/);
+  assert.deepEqual(await fs.readFile(keep), data.subarray(0, CHUNK));
+  await f.assertUnpublished();
+});
+
 test('a dropped SFTP channel releases a paused job and its target without resuming the queue', async t => {
   for (const direction of ['upload', 'download'] as const) {
     const data = contents(3 * CHUNK), f = await fixture(t, direction, data, contents(CHUNK));

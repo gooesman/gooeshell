@@ -79,7 +79,7 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
         if(result.privateKeys)summary.push(`已恢复 ${result.privateKeys} 份 SSH 私钥`);
         if(importScope.groupIds.length)summary.push(`${result.groups} 个连接分组`);
         if(importScope.identityIds.length)summary.push(`${result.identities} 个登录身份`);
-        if(importScope.commands)summary.push(`${result.commands} 条命令`);
+        if(importScope.commands)summary.push(`新增 ${result.commandsAdded} 条命令，跳过 ${result.commandsSkipped} 条已有命令`);
         if(importScope.settings.length)summary.push(`${importScope.settings.length} 类设置`);
         if(importScope.hostPreferences)summary.push(`${preview.hosts.length} 个地址的指纹偏好`);
         setNotice('导入完成：'+summary.join('，')+'。');

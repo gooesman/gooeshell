@@ -1,9 +1,12 @@
+import path from 'node:path';
 import {z} from 'zod';
 
 export const packageVersion:string=require('../../package.json').version;
 
 const connectionText=z.string().trim().min(1).max(255).regex(/^[^\x00-\x1f\x7f]+$/);
-const transferSource = z.string().min(1).max(2048).refine(value => !value.includes('\0'));
+const transferPath = z.string().min(1).max(2048).refine(value => !value.includes('\0'), '路径不能包含 NUL 字符');
+// Windows considers \file absolute even though it depends on the current drive.
+const localAbsolute = (value:string) => path.isAbsolute(value) && (process.platform !== 'win32' || path.parse(value).root.length > 1);
 const connectionEndpoint=z.strictObject({
   host:connectionText,port:z.number().int().min(1).max(65535).default(22),username:connectionText.optional(),
   auth:z.enum(['password','key','agent']).default('password'),privateKeyPath:z.string().trim().min(1).max(2048).regex(/^[^\x00-\x1f\x7f]+$/).optional(),
@@ -52,7 +55,7 @@ export const mcpTools = {
     schema:z.strictObject({sessionId:z.string().min(1).max(255),taskId:z.string().uuid()}),readOnly:false,
   },
   read_log: {
-    description:'Read a bounded UTF-8 log chunk from an absolute regular file path without sudo. Pass nextOffset as offset and reuse cursor on the next read. A rotated or truncated file restarts at offset 0 with reset=true. Poll no faster than once per second.',
+    description:'Read a bounded UTF-8 log chunk from an absolute regular file path without sudo. Pass nextOffset as offset and reuse cursor on the next read. An incomplete character at EOF is deferred until more bytes arrive. A rotated or truncated file restarts at offset 0 with reset=true. Poll no faster than once per second.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),path:z.string().min(1).max(2048).startsWith('/'),offset:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0),cursor:z.string().max(128).optional(),maxBytes:z.number().int().min(1).max(16384).default(16384)}),readOnly:true,
   },
   read_remote_text: {
@@ -68,8 +71,22 @@ export const mcpTools = {
     schema:z.strictObject({sessionId:z.string().min(1).max(255),path:z.string().min(1).max(2048).startsWith('/'),expectedRevision:z.string().regex(/^v1:[a-f0-9]{64}$/),oldText:z.string().min(1).max(131072),newText:z.string().max(131072),encoding:z.enum(['utf8','utf8-bom','utf16le','utf16be','gb18030','big5']).optional()}),readOnly:false,
   },
   transfer_file: {
-    description:'Start a local upload/download using GooeShell SFTP with resumable content verification. Absolute source/destinationDir paths, no sudo. Supply one source for transferId or up to 100 distinct sources as an array for transferIds in input order; use read_transfer/stop_transfer. This operation transfers data through this computer.',
-    schema:z.strictObject({sessionId:z.string().min(1).max(255),direction:z.enum(['upload','download']),source:z.union([transferSource,z.array(transferSource).min(1).max(100).refine(items=>new Set(items).size===items.length)]),destinationDir:z.string().min(1).max(2048),resume:z.boolean().default(true),mode:z.enum(['direct','archive']).default('direct')}),readOnly:false,
+    description:'Start a local upload/download using GooeShell SFTP with resumable content verification. Use absolute source and destinationDir paths (drive or UNC on Windows, POSIX on the server), no sudo. Supply one source for transferId or up to 100 distinct sources as an array for transferIds in input order; use read_transfer/stop_transfer. This operation transfers data through this computer.',
+    schema:z.strictObject({
+      sessionId:z.string().min(1).max(255),direction:z.enum(['upload','download']),
+      source:z.union([transferPath,z.array(transferPath).min(1).max(100)]),destinationDir:transferPath,
+      resume:z.boolean().default(true),mode:z.enum(['direct','archive']).default('direct'),
+    }).superRefine(({source,destinationDir,direction},ctx)=>{
+      const upload=direction==='upload',sources=Array.isArray(source)?source:[source];
+      if(!(upload?path.posix.isAbsolute:localAbsolute)(destinationDir))
+        ctx.addIssue({code:'custom',path:['destinationDir'],message:'目标目录必须是绝对路径'});
+      if(!sources.every(upload?localAbsolute:path.posix.isAbsolute))
+        ctx.addIssue({code:'custom',path:['source'],message:'每个源路径都必须是绝对路径'});
+      else if(sources.length>1){
+        const keys=sources.map(value=>upload&&process.platform==='win32'?path.resolve(value).toLowerCase():path.posix.resolve(value));
+        if(new Set(keys).size!==sources.length)ctx.addIssue({code:'custom',path:['source'],message:'批量传输的源路径不能重复'});
+      }
+    }),readOnly:false,
   },
   transfer_between_servers: {
     description:'Start server-to-server transfer without routing file payload through this computer. Requires two live Linux SSH sessions, Python 3, rsync, rrsync and OpenSSH tools. auto tries push then reverse pull reachability; pull means target initiates SSH to source. Installs a task-limited, expiring SSH public key and revokes it afterwards. Preserves remote partials, verifies full SHA-256 and never overwrites an existing final destination. Returns transferId; read_transfer reports progress/route/speed; stop_transfer cancels.',

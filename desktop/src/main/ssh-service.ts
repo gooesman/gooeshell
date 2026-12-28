@@ -865,6 +865,7 @@ export class SshService {
   }
 
   private transferRecords=new Map<string,TransferInfo>();
+  private readonly finishedTransfers = new Set<string>();
   private readonly transferWaiters = new Map<string, {
     transferId: string; finish: (info: TransferInfo) => void; cancel: () => void;
   }>();
@@ -897,9 +898,14 @@ export class SshService {
   private transferEvent(info:TransferInfo){
     this.transferRecords.set(info.id,structuredClone(info));
     if (transferFinished(info)) {
+      this.finishedTransfers.add(info.id);
+      if (this.finishedTransfers.size > 200) {
+        const oldest = this.finishedTransfers.values().next().value!;
+        this.finishedTransfers.delete(oldest);
+        this.transferRecords.delete(oldest);
+      }
       for (const waiter of this.transferWaiters.values()) if (waiter.transferId === info.id) waiter.finish(info);
     }
-    if(this.transferRecords.size>200){for(const [id,value] of this.transferRecords){if(transferFinished(value)){this.transferRecords.delete(id);break;}}}
     this.emit({type:'transfer',transfer:{...info}});
   }
   serverTransfer(request:ServerTransferRequest,origin:TransferInfo['origin']='manual'):string{

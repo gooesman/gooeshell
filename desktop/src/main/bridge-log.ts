@@ -3,7 +3,7 @@ import type {BridgeLogRead} from '../shared/mcp';
 import {executeBridgeChannel,quote} from './bridge-command';
 
 export const LOG_READ_PYTHON=String.raw`
-import base64, hashlib, json, os, stat, sys
+import base64, codecs, hashlib, json, os, stat, sys
 r=json.loads(sys.stdin.readline(65536))
 fd=os.open(r['path'],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
 try:
@@ -19,16 +19,16 @@ try:
     offset=0 if reset else r['offset']
     os.lseek(fd,offset,os.SEEK_SET)
     data=os.read(fd,r['maxBytes'])
-    # Do not split a UTF-8 codepoint at the next cursor. Invalid log bytes are replaced.
-    while data and offset+len(data)<s.st_size:
-        try: data.decode('utf-8'); break
-        except UnicodeDecodeError as e:
-            if e.reason!='unexpected end of data': break
-            extra=os.read(fd,1)
-            if not extra: break
-            data+=extra
-    end=offset+len(data)
-    print(json.dumps(dict(data=base64.b64encode(data).decode('ascii'),nextOffset=end,cursor=identity+':'+boundary(end),reset=reset,eof=end>=s.st_size)))
+    # Finish a character crossing maxBytes, but leave a partial EOF character for the next append.
+    initial=len(data)
+    complete=codecs.utf_8_decode(data,'replace',False)[1]
+    while complete<initial and offset+len(data)<s.st_size:
+        extra=os.read(fd,1)
+        if not extra: break
+        data+=extra
+        complete=codecs.utf_8_decode(data,'replace',False)[1]
+    end=offset+complete
+    print(json.dumps(dict(data=base64.b64encode(data[:complete]).decode('ascii'),nextOffset=end,cursor=identity+':'+boundary(end),reset=reset,eof=offset+len(data)>=s.st_size)))
 finally: os.close(fd)
 `;
 export async function readBridgeLog(client:Client,request:BridgeLogRead,encoding:string,signal:AbortSignal){

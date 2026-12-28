@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { TransferInfo } from '../src/shared/types';
+import { updateTransferRows } from '../src/renderer/download-history';
 import { downloadHistoryEnabled, readDownloadHistory, saveDownloadHistory } from '../src/renderer/download-history';
 
 function memoryStorage() {
@@ -54,6 +55,19 @@ test('history takes the first 100 unique valid downloads in newest-first display
   const rows = Array.from({ length: 125 }, (_, i) => ({ ...completed, id: String(125 - i) }));
   saveDownloadHistory(true, [rows[0], ...rows], store);
   assert.deepEqual(readDownloadHistory(store).map(row => row.id), rows.slice(0, 100).map(row => row.id));
+});
+
+test('a slow first download finishing after 100 later ones survives restart and duplicate events', () => {
+  const store = memoryStorage();
+  let rows: TransferInfo[] = [{ ...completed, id: 'slow', state: 'transferring' }];
+  for (let i = 0; i < 100; i++) rows = updateTransferRows(rows, { ...completed, id: String(i) });
+  rows = updateTransferRows(rows, { ...completed, id: 'slow' });
+  rows = updateTransferRows(rows, { ...completed, id: '0' });
+  saveDownloadHistory(true, rows, store);
+  const restored = readDownloadHistory(store);
+  assert.equal(restored.length, 100);
+  assert.equal(restored[0].id, 'slow');
+  assert.equal(restored[99].id, '1');
 });
 
 test('untrusted records cannot restore unsafe paths, invalid metadata or a live session', () => {

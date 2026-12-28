@@ -58,6 +58,44 @@ test('encrypted portable configuration merges without overwriting existing conne
   assert.throws(()=>validatePortableConfig({...restored,connections:[...restored.connections,restored.connections[0]]}),/重复标识/);
 });
 
+test('command merge keeps conflicting variants, including confirmation and notes, without duplicating them on retry',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'gooeshell-command-merge-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const src=stores(path.join(root,'src')),dst=stores(path.join(root,'dst'));
+  const group={id:'g',name:'Tools',order:0};
+  await src.commands.saveGroup(group);await dst.commands.saveGroup(group);
+  const changes=[{confirmBeforeRun:true},{description:'backup note'},{mode:'insert' as const},{command:'echo backup'},{order:20}];
+  for(const [order,change] of changes.entries()){
+    const local={id:'c'+order,groupId:group.id,name:'Command '+order,command:'echo demo',description:'',mode:'execute' as const,confirmBeforeRun:false,order};
+    await dst.commands.saveCommand(local);await src.commands.saveCommand({...local,...change});
+  }
+  const local=await dst.commands.library(),backup=await readPortableConfig(src.store,src.identities,src.commands);
+  const restore=()=>importPortableConfig(backup,dst.store,dst.identities,dst.credentials,dst.commands,{...ordinarySelection(backupCatalog(backup)),settings:[]});
+  const first=await restore(),merged=await dst.commands.library();
+  assert.equal(merged.commands.length,9);
+  const localIds=new Set(local.commands.map(c=>c.id));
+  assert.deepEqual(merged.commands.filter(c=>localIds.has(c.id)),local.commands);
+  assert.deepEqual(merged.commands.filter(c=>!localIds.has(c.id)).map(({id,...rest})=>rest),backup.commands.commands.slice(0,4).map(({id,...rest})=>rest));
+  assert.deepEqual([first.commandsAdded,first.commandsSkipped],[4,1]);
+  const again=await restore();
+  assert.deepEqual(await dst.commands.library(),merged);
+  assert.deepEqual([again.commandsAdded,again.commandsSkipped],[0,5]);
+});
+
+test('repeated command import reuses a remapped group without mixing connection owners',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'gooeshell-command-groups-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const src=stores(path.join(root,'src')),dst=stores(path.join(root,'dst'));
+  const group={id:'g',name:'Tools',order:0};
+  const command={id:'c',groupId:group.id,name:'Demo',command:'echo demo',description:'',mode:'insert' as const,confirmBeforeRun:true,order:0};
+  await src.commands.saveGroup(group);await src.commands.saveCommand(command);
+  await dst.commands.saveGroup({...group,connectionId:'other'});await dst.commands.saveCommand(command);
+  const backup=await readPortableConfig(src.store,src.identities,src.commands);
+  for(let i=0;i<2;i++)await importPortableConfig(backup,dst.store,dst.identities,dst.credentials,dst.commands,{...ordinarySelection(backupCatalog(backup)),settings:[]});
+  const merged=await dst.commands.library();
+  assert.equal(merged.groups.length,2);assert.equal(merged.commands.length,2);
+  assert.equal(merged.groups[0].connectionId,'other');assert.equal(merged.groups[1].connectionId,undefined);
+  assert.deepEqual(merged.commands.map(c=>c.groupId),merged.groups.map(g=>g.id));
+});
+
 test('import does not replace credentials of an existing shared jump host',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'gooeshell-jump-import-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const src=stores(path.join(root,'src')),dst=stores(path.join(root,'dst'));

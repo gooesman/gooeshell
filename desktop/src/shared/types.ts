@@ -138,7 +138,7 @@ export interface DesktopApi {
   chooseConfig():Promise<boolean>;
   discardConfigPreview():Promise<void>;
   previewConfig(passphrase:string):Promise<BackupCatalog>;
-  importConfig(selection:BackupSelection):Promise<{added:number;skipped:number;privateKeys:number;identities:number;groups:number;commands:number}>;
+  importConfig(selection:BackupSelection):Promise<{added:number;skipped:number;privateKeys:number;identities:number;groups:number;commandsAdded:number;commandsSkipped:number}>;
   mcpStatus(): Promise<McpStatus>;
   setMcpEnabled(enabled: boolean): Promise<McpStatus>;
   listLoginIdentities(): Promise<LoginIdentityList>;
