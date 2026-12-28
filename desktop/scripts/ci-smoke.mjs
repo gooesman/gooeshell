@@ -36,6 +36,8 @@ const diagnostics = { phase: 'launch', phases: [], commands: [], events: [] };
 function phase(name) { diagnostics.phase = name; diagnostics.phases.push({ name, elapsedMs: Date.now() - started }); }
 const child = spawn(executable, [
   `--user-data-dir=${data}`, `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1',
+  // A covered Windows test window still needs animation frames for CodeMirror's input flush on close.
+  ...(target === 'win' ? ['--disable-features=CalculateNativeWinOcclusion'] : []),
   // Ubuntu hosted runners restrict user namespaces; this is limited to the disposable CI launch.
   ...(target === 'linux' ? ['--no-sandbox'] : []),
 ], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
