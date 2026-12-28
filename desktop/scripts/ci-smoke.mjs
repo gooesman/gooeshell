@@ -196,7 +196,8 @@ try {
   const instructions=mcpClient.getInstructions()||'';
   assert.match(instructions,/start_task[\s\S]*read_task[\s\S]*read_log[\s\S]*show_in_app（kind=transfer/,'Packaged MCP must explain task, log and transfer tools');
   assert.doesNotMatch(instructions,/kind=(activity|task|log)/,'Packaged MCP must not direct clients to the removed activity panel');
-  assert.deepEqual((await mcpClient.listTools()).tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app','bridge_status']);
+  const toolNames=(await mcpClient.listTools()).tools.map(tool=>tool.name);
+  assert.deepEqual(toolNames,['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app','bridge_status']);
   const bridgeStatus=await mcpClient.callTool({name:'bridge_status',arguments:{}});
   assert.equal(bridgeStatus.isError,undefined);
   assert.deepEqual(JSON.parse(bridgeStatus.content[0].text),{connected:true,appVersion:version,adapterVersion:version,versionMatch:true});
@@ -240,7 +241,7 @@ try {
   await call('Runtime.evaluate',{expression:'window.gooeshell.setMcpEnabled(false)',returnByValue:true,awaitPromise:true});
   assert.equal((await mcpClient.callTool({name:'list_sessions',arguments:{}})).isError,true);
   await mcpClient.close();mcpClient=undefined;assert.equal(mcpErrors,'');
-  state.mcp={stdio:true,tools:21,revoked:true,descriptorRecovery:true,cli:true,remoteHelper:helperCheck};
+  state.mcp={stdio:true,tools:toolNames.length,bridgeStatus:true,revoked:true,descriptorRecovery:true,cli:true,remoteHelper:helperCheck};
   const fileRoot = await fs.mkdtemp(path.join(output, 'smoke-files-'));
   const selected = path.join(fileRoot, 'selected'), leaf = path.join(selected, 'new.txt');
   const keep = path.join(fileRoot, 'keep.txt'); await fs.writeFile(keep, 'outside selected tree');
