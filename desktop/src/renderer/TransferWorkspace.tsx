@@ -30,13 +30,21 @@ function remainingTime(seconds: number) {
   return `剩余约 ${Math.ceil(seconds / 86400)} 天`;
 }
 
+function transferAdvice(error: string) {
+  if (/ENOSPC|no space|空间不足|磁盘已满/i.test(error)) return '清理目标磁盘或换一个目录后重试。';
+  if (/permission denied|EACCES|权限不足/i.test(error)) return '检查源文件的读取权限和目标目录的写入权限。';
+  if (/校验失败|不一致|硬链接|\.part 已改变/.test(error)) return '请核对源文件和断点文件，确认前可换到空目录重新传输。';
+  if (/断开|超时|ECONNRESET|ETIMEDOUT/i.test(error)) return '请检查网络和服务器连接，恢复后重试。';
+}
+
 type TransferActions = {
+  pauseOne: (id: string, paused: boolean) => void;
   cancel: (id: string) => void;
   retry: (transfer: TransferInfo) => Promise<void>;
   context: (event: MouseEvent, id: string) => void;
 };
 
-function TransferRow({ transfer, cancel, retry, context, busy, selected, select }: TransferActions & {
+function TransferRow({ transfer, cancel, retry, context, pauseOne, busy, selected, select }: TransferActions & {
   transfer: TransferInfo; busy: boolean; selected: boolean; select: () => void;
 }) {
   const preparing = transfer.state === 'packing' || transfer.state === 'extracting';
@@ -44,6 +52,8 @@ function TransferRow({ transfer, cancel, retry, context, busy, selected, select 
   const verification = checking ? transfer.verification : undefined;
   const indeterminate = (preparing && !transfer.total) || (checking && (!verification || !(verification.total > 0)));
   const archived = transfer.mode === 'archive';
+  const pauseLabel = transfer.individuallyPaused ? '恢复此任务' : '暂停此任务';
+  const advice = transfer.error && transferAdvice(transfer.error);
   const transferring = transfer.state === 'transferring' && !transfer.paused;
   const speed = transfer.bytesPerSecond;
   const validSpeed = speed !== undefined && Number.isFinite(speed) && speed >= 0;
@@ -92,19 +102,26 @@ function TransferRow({ transfer, cancel, retry, context, busy, selected, select 
       <div className="transfer-stats">
         {showPercent && <span className={verification ? 'transfer-verification-percent' : undefined}>{Math.round(percent)}%</span>}
         <span className="transfer-detail" title={detail}>{detail}</span>
+        {!!transfer.filesTotal && transfer.filesTotal > 1 && <span>{transfer.filesDone ?? 0} / {transfer.filesTotal} 个文件</span>}
+        {!!transfer.retryAttempt && <span>已自动重试 {transfer.retryAttempt} 次</span>}
         {transferring && <div className="transfer-metrics" title={archived ? '速度和剩余时间按压缩包估算，不含打包与解压时间' : undefined}>
           <span className="transfer-speed">{validSpeed ? `${bytes(Math.round(speed))}/s` : '测速中'}</span>
           <span className="transfer-eta">{eta}</span>
         </div>}
       </div>
     </div>
-    <span className={`transfer-status ${transfer.state}`}>{busy ? '正在停止…' : transfer.paused ? '已暂停' : status}</span>
+    <span className={`transfer-status ${transfer.state}`}>{busy ? '正在停止…' : transfer.paused ? '已暂停' : transfer.individuallyPaused ? '正在暂停…' : status}</span>
     <div className="transfer-actions">
+      {!archived && transfer.direction !== 'server' && activeTransferStates.includes(transfer.state) &&
+        <button type="button" className="icon-button" title={pauseLabel} aria-label={pauseLabel} disabled={busy}
+          onClick={() => pauseOne(transfer.id, !transfer.individuallyPaused)}>
+          {transfer.individuallyPaused ? <Play size={14} /> : <Pause size={14} />}
+        </button>}
       {activeTransferStates.includes(transfer.state) && <button type="button" className="icon-button" title="取消传输" aria-label="取消传输" disabled={busy} onClick={() => cancel(transfer.id)}><X size={15} /></button>}
       {canRetry && <button type="button" className="icon-button" title={retryLabel} aria-label={retryLabel} disabled={busy} onClick={() => retry(transfer)}><RotateCw size={14} /></button>}
       <button type="button" className="icon-button" title="更多操作" aria-label={`${transfer.name} 的更多操作`} aria-haspopup="menu" onClick={event => context(event, transfer.id)}><Ellipsis size={16} /></button>
     </div>
-    {transfer.state === 'failed' && transfer.error && <div className="transfer-error">{transfer.error}</div>}
+    {transfer.state === 'failed' && transfer.error && <div className="transfer-error">{transfer.error}{advice && <div>{advice}</div>}</div>}
   </div>;
 }
 
@@ -116,11 +133,13 @@ type Props = TransferActions & {
   toggleHistory: () => void;
   paused: boolean;
   togglePause: () => Promise<void>;
+  rateLimit: number;
+  changeRate: (rate: number) => Promise<void>;
   onClose: () => void;
   focusRequest?: { id: string };
 };
 
-export default function TransferWorkspace({ transfers, busyIds, clearFinished, onClose, focusRequest, keepDownloads, toggleHistory, paused, togglePause, ...actions }: Props) {
+export default function TransferWorkspace({ transfers, busyIds, clearFinished, onClose, focusRequest, keepDownloads, toggleHistory, paused, togglePause, rateLimit, changeRate, ...actions }: Props) {
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [origin, setOrigin] = useState('');
@@ -186,6 +205,11 @@ export default function TransferWorkspace({ transfers, busyIds, clearFinished, o
       </label>
       <select aria-label="发起方式" value={origin} onChange={event => { setOrigin(event.target.value); resetSelection(); }}>
         <option value="">全部来源</option><option value="manual">手动</option><option value="mcp">MCP</option>
+      </select>
+      <select aria-label="单任务限速" title="普通上传和下载每项的速度上限，仅本次运行生效" value={rateLimit}
+        onChange={event => void changeRate(Number(event.target.value))}>
+        <option value={0}>不限速</option>
+        {[0.5, 1, 2, 5, 10, 20, 50].map(rate => <option key={rate} value={rate * 1048576}>{rate} MB/s</option>)}
       </select>
       <label title="仅在本机保留最近 100 条已完成下载的路径等信息，关闭即清除历史">
         <input type="checkbox" checked={keepDownloads} onChange={toggleHistory}/>保留下载历史

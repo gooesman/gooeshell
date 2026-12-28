@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper, type Stats } from 'ssh2';
 import iconv from 'iconv-lite';
 import type {
@@ -79,6 +80,14 @@ interface TransferJob {
   resume?: () => void;
 }
 const transferFinished = (info: TransferInfo) => ['completed', 'cancelled', 'failed'].includes(info.state);
+function transferDisconnected(error: unknown): boolean {
+  const code = (error as { code?: unknown })?.code;
+  if (code !== undefined) return [6, 7, 'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE'].includes(code as string | number);
+  return error instanceof Error && [
+    'No response from server', 'SFTP 连接已关闭', 'SFTP 连接已关闭，校验已停止',
+    'SSH 连接已断开，校验已停止', '文件连接已断开，未完成的 .gooeshell.part 文件已保留',
+  ].includes(error.message);
+}
 interface HostQuestion { resolve: (decision: HostKeyDecision) => void; timer: NodeJS.Timeout; ownerId: string }
 interface ConnectAttempt { cancelled:boolean;session?:Session; }
 
@@ -122,6 +131,7 @@ export class SshService {
   private readonly bridgeJobs = new Map<string,AbortController>();
   private readonly jobs = new Map<string, TransferJob>();
   private transfersPaused = false;
+  private transferRate = 0;
   private readonly questions = new Map<string, HostQuestion>();
   private readonly attempts = new Map<string, ConnectAttempt>();
   private readonly keyAttempts = new Map<string, { cancelled: boolean; session?: Session }>();
@@ -944,7 +954,7 @@ export class SshService {
       if (running >= 4) return;
     }
     for (const job of this.jobs.values()) {
-      if (!job.start || (sessions.get(job.info.sessionId) ?? 0) >= 2) continue;
+      if (!job.start || job.info.individuallyPaused || (sessions.get(job.info.sessionId) ?? 0) >= 2) continue;
       const start = job.start;
       job.start = undefined;
       count(job.info.sessionId);
@@ -955,37 +965,64 @@ export class SshService {
 
   pauseTransfers(paused: boolean) {
     this.transfersPaused = paused;
-    for (const job of this.jobs.values()) {
-      if (job.start) {
-        job.info.paused = paused;
-        this.transferEvent(job.info);
-      }
-      if (!paused) job.resume?.();
-    }
+    for (const job of this.jobs.values()) this.updatePause(job);
     this.drainTransfers();
   }
 
-  private pausePoint(job: TransferJob, sftp: SFTPWrapper) {
-    if (!this.transfersPaused || job.abort.signal.aborted) return;
-    // While paused there may be no pending SFTP operation to report a lost connection.
+  pauseTransfer(id: string, paused: boolean) {
+    const job = this.jobs.get(id);
+    if (!job || job.abort.signal.aborted || transferFinished(job.info)) throw new Error('传输任务不存在或已结束');
+    if (job.info.mode !== 'direct') throw new Error('仅普通上传和下载支持单独暂停');
+    job.info.individuallyPaused = paused;
+    this.updatePause(job);
+    this.transferEvent(job.info);
+    this.drainTransfers();
+  }
+
+  private updatePause(job: TransferJob) {
+    const paused = this.transfersPaused || !!job.info.individuallyPaused;
+    if (job.start) {
+      job.info.paused = paused;
+      this.transferEvent(job.info);
+    } else if (paused !== !!job.info.paused) job.resume?.();
+  }
+
+  setTransferRate(bytesPerSecond: number) {
+    if (!Number.isSafeInteger(bytesPerSecond) || bytesPerSecond < 0) throw new Error('传输限速必须是非负整数');
+    if (this.transferRate === bytesPerSecond) return;
+    this.transferRate = bytesPerSecond;
+    for (const job of this.jobs.values()) if (!job.info.paused) job.resume?.();
+  }
+
+  private pausePoint(job: TransferJob, sftp?: SFTPWrapper, bytes = 0): Promise<void> | undefined {
+    const paused = this.transfersPaused || !!job.info.individuallyPaused;
+    if (job.abort.signal.aborted || (!paused && (!bytes || !this.transferRate))) return;
+    // A queue change, rate change or cancellation wakes the same interruptible wait.
+    let elapsed = false;
     return new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const resume = () => {
-        sftp.removeListener('end', resume);
-        sftp.removeListener('close', resume);
+        clearTimeout(timer);
+        sftp?.removeListener('end', resume);
+        sftp?.removeListener('close', resume);
         job.resume = undefined;
-        job.info.paused = false;
-        if (isSftpClosed(sftp)) return reject(new Error('文件连接已断开，未完成的 .gooeshell.part 文件已保留'));
-        this.transferEvent(job.info);
+        if (sftp && isSftpClosed(sftp)) return reject(new Error('文件连接已断开，未完成的 .gooeshell.part 文件已保留'));
+        if (paused) {
+          job.info.paused = false;
+          this.transferEvent(job.info);
+        }
         resolve();
       };
-      if (isSftpClosed(sftp)) return resume();
+      if (sftp && isSftpClosed(sftp)) return resume();
       job.resume = resume;
-      sftp.once('end', resume);
-      sftp.once('close', resume);
-      job.info.paused = true;
-      job.info.bytesPerSecond = undefined;
-      this.transferEvent(job.info);
-    });
+      sftp?.once('end', resume);
+      sftp?.once('close', resume);
+      if (paused) {
+        job.info.paused = true;
+        job.info.bytesPerSecond = undefined;
+        this.transferEvent(job.info);
+      } else timer = setTimeout(() => { elapsed = true; resume(); }, Math.ceil(bytes * 1000 / this.transferRate));
+    }).then(() => elapsed ? undefined : this.pausePoint(job, sftp, bytes));
   }
 
   transfer(request: TransferRequest, origin: TransferInfo['origin'] = 'manual'): string {
@@ -1009,8 +1046,7 @@ export class SshService {
       const now = performance.now();
       if (force || now - last > 100) { last = now; this.transferEvent(info); }
     };
-    job.start = async () => {
-      try {
+    const attempt = async () => {
         job.client = await this.openClient(session, job.abort.signal);
         if (job.abort.signal.aborted) throw new Error('已取消');
         const sftp = await abortable(sftpCall<SFTPWrapper>(cb => job.client!.sftp((error, channel) => {
@@ -1021,13 +1057,37 @@ export class SshService {
         if (request.mode === 'archive') {
           await performArchiveTransfer(job.client, sftp, request, info, job.abort.signal, emit,
             targetEndpoint(session), message => this.emit({ type: 'notice', message }));
-        } else await performSftpTransfer(sftp, request, info, job.abort.signal, emit, targetEndpoint(session), createTransferHash(sftp, job.client), () => this.pausePoint(job, sftp));
+        } else await performSftpTransfer(sftp, request, info, job.abort.signal, emit, targetEndpoint(session), createTransferHash(sftp, job.client),
+          bytes => this.pausePoint(job, sftp, bytes), () => this.transferRate > 0);
+    };
+    job.start = async () => {
+      try {
+        for (;;) {
+          try { await attempt(); break; }
+          catch (error) {
+            const retries = info.retryAttempt ?? 0;
+            if (request.mode !== 'direct' || !request.resume || retries >= 2 || info.paused || this.stopped
+              || session.closed || job.abort.signal.aborted || !transferDisconnected(error)) throw error;
+            job.client?.destroy(); job.client = undefined;
+            info.retryAttempt = retries + 1;
+            info.state = 'queued';
+            info.bytesPerSecond = undefined;
+            info.verification = undefined;
+            emit(true);
+            await delay(300 * info.retryAttempt, undefined, { signal: job.abort.signal });
+            await this.pausePoint(job);
+            job.abort.signal.throwIfAborted();
+            if (this.stopped || session.closed) throw error;
+          }
+        }
         info.state = 'completed';
       } catch (error) {
         info.state = job.abort.signal.aborted ? 'cancelled' : 'failed';
         info.error = job.abort.signal.aborted ? (request.mode === 'archive' ? '打包传输已取消，再次尝试会重新打包' : '传输已取消，可校验 .gooeshell.part 后续传') : remoteError(error).message;
       } finally {
         info.bytesPerSecond = undefined;
+        info.paused = false;
+        info.individuallyPaused = false;
         job.client?.destroy();
         this.jobs.delete(info.id);
         emit(true);
@@ -1047,6 +1107,7 @@ export class SshService {
     if (job.start) {
       job.info.state = 'cancelled';
       job.info.paused = false;
+      job.info.individuallyPaused = false;
       this.jobs.delete(id);
       this.transferEvent(job.info);
       return;

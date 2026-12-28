@@ -96,3 +96,67 @@ test('queued jobs never evict the most recent 200 results, even in reverse finis
   service.cancelTransfer(ids[0]);
   assert.equal(service.listTransfers({}).length, 200);
 });
+
+test('individual and global pause are independent, paused items do not start or block later work', async () => {
+  const { service, started, release } = fixture();
+  service.pauseTransfers(true);
+  const first = service.transfer(request), second = service.transfer(request);
+  service.pauseTransfer(first, true);
+  service.pauseTransfer(second, true);
+  service.pauseTransfer(second, false);
+  assert.equal(service.readTransfer(second).paused, true);
+  service.pauseTransfers(false);
+  assert.deepEqual(started, ['a']);
+  assert.equal(service.readTransfer(first).paused, true);
+  assert.equal(service.readTransfer(first).individuallyPaused, true);
+  service.cancelTransfer(first);
+  assert.equal(service.readTransfer(first).state, 'cancelled');
+  release[0]();
+  await service.waitTransfer({ requestId: 'end', transferId: second, timeoutMs: 1000 });
+});
+
+test('only resumable direct transfers retry transient disconnects, at most twice with the same ID', async () => {
+  for (const [code, mode, resume, expected] of [
+    ['ECONNRESET', 'direct', true, 3], ['ECONNRESET', 'archive', true, 1], ['ETIMEDOUT', 'direct', false, 1],
+    ['EACCES', 'direct', true, 1], ['ENOSPC', 'direct', true, 1], [3, 'direct', true, 1],
+  ] as const) {
+    const { service } = fixture();
+    let attempts = 0;
+    service['openClient'] = async () => { attempts++; throw Object.assign(new Error('fixture'), { code }); };
+    const id = service.transfer({ ...request, mode, resume });
+    const result = await service.waitTransfer({ requestId: 'end', transferId: id, timeoutMs: 5000 });
+    assert.equal(result.state, 'failed');
+    assert.equal(result.retryAttempt ?? 0, expected - 1);
+    assert.equal(attempts, expected);
+    assert.deepEqual(service.listTransfers({}).map(item => item.id), [id]);
+  }
+});
+
+test('individual pause rejects archive, server, cancelled and missing jobs', () => {
+  const { service } = fixture();
+  service.pauseTransfers(true);
+  const archive = service.transfer({ ...request, mode: 'archive' });
+  assert.throws(() => service.pauseTransfer(archive, true), /仅普通/);
+  service.cancelTransfer(archive);
+  const id = service.transfer(request);
+  service['jobs'].get(id)!.info.direction = 'server';
+  service['jobs'].get(id)!.info.mode = undefined;
+  assert.throws(() => service.pauseTransfer(id, false), /仅普通/);
+  service.cancelTransfer(id);
+  assert.throws(() => service.pauseTransfer(id, true), /已结束/);
+  assert.throws(() => service.pauseTransfer('missing', false), /不存在/);
+  for (const invalid of [-1, Infinity, 1.2]) assert.throws(() => service.setTransferRate(invalid));
+});
+
+test('cancellation during retry backoff stops reconnection', async () => {
+  const { service } = fixture();
+  let attempts = 0;
+  service['openClient'] = async () => { attempts++; throw new Error('No response from server'); };
+  const id = service.transfer(request);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(service.readTransfer(id).retryAttempt, 1);
+  service.cancelTransfer(id);
+  const end = await service.waitTransfer({ requestId: 'end', transferId: id, timeoutMs: 1000 });
+  assert.equal(end.state, 'cancelled');
+  assert.equal(attempts, 1);
+});

@@ -34,6 +34,7 @@ export function sftpCall<T>(invoke: (callback: (error: Error | undefined | null,
 }
 
 export async function remoteStat(sftp: SFTPWrapper, remote: string): Promise<Stats | undefined> {
+  if (isSftpClosed(sftp)) throw new Error('SFTP 连接已关闭');
   try { return await sftpCall<Stats>(cb => sftp.lstat(remote, cb)); }
   catch (error) { if ((error as { code?: number }).code === 2) return undefined; throw error; }
 }
@@ -108,10 +109,10 @@ function checkPartialLinks(stat: LocalStats): void {
   if (stat.nlink > 1) throw new Error('本地 .part 与其他文件存在硬链接，已停止下载，请检查断点或改用新目标');
 }
 
-type PausePoint = () => Promise<void> | undefined;
+type PausePoint = (bytes?: number) => Promise<void> | undefined;
 async function downloadContents(
   local: FileHandle, sftp: SFTPWrapper, remote: Buffer, offset: number, size: number,
-  signal: AbortSignal, transferred: (bytes: number) => void, committed: (position: number) => void, pausePoint?: PausePoint,
+  signal: AbortSignal, transferred: (bytes: number) => void, committed: (position: number) => void, pausePoint?: PausePoint, limited?: () => boolean,
 ): Promise<void> {
   type Slot = { position: number; length: number; buffer: Buffer; ready: Promise<void> };
   const pending: Slot[] = [], stop = new AbortController();
@@ -134,8 +135,19 @@ async function downloadContents(
     cancelled(signal);
     // Reuse exactly these slots. A slow first read cannot accumulate an
     // unbounded reorder queue: new reads wait for an ordered local commit.
-    for (let index = 0; index < DOWNLOAD_CONCURRENCY && next < size; index++) enqueue(Buffer.allocUnsafe(CHUNK));
-    while (pending.length) {
+    let spare: Buffer | undefined;
+    while (pending.length || next < size) {
+      // When limited, reserve a chunk before requesting it, not after a full read-ahead window.
+      if (!pending.length) {
+        if (limited?.()) {
+          await pausePoint?.(Math.min(CHUNK, size - next));
+          cancelled(signal);
+          checkPartialLinks(await local.stat());
+          enqueue(spare ?? Buffer.allocUnsafe(CHUNK));
+        } else {
+          for (let index = 0; index < DOWNLOAD_CONCURRENCY && next < size; index++) enqueue(Buffer.allocUnsafe(CHUNK));
+        }
+      }
       const slot = pending.shift()!;
       await slot.ready;
       const paused = pausePoint?.();
@@ -149,7 +161,8 @@ async function downloadContents(
       await localWrite(local, slot.buffer, slot.position, slot.length);
       committed(slot.position + slot.length);
       cancelled(signal);
-      if (!failed && next < size) enqueue(slot.buffer);
+      if (!failed && next < size && !limited?.()) enqueue(slot.buffer);
+      else spare = slot.buffer;
     }
     if (failed) throw failure;
   } catch (error) { fail(error); throw error; }
@@ -346,10 +359,48 @@ async function plan(sftp: SFTPWrapper, request: TransferRequest, signal: AbortSi
   return items;
 }
 
+async function checkSpace(sftp: SFTPWrapper, request: TransferRequest, items: Item[], total: number, signal: AbortSignal): Promise<void> {
+  if (!total) return;
+  const uploading = request.direction === 'upload';
+  let available: number;
+  if (uploading) {
+    if (!sftp.ext_openssh_statvfs) return;
+    try {
+      const stat = await sftpCall<{ f_frsize: number | bigint; f_bavail: number | bigint }>(cb =>
+        sftp.ext_openssh_statvfs(path.posix.dirname(items[0].destination), cb));
+      available = Number(stat.f_frsize) * Number(stat.f_bavail);
+    } catch (error) {
+      if ((error as {code?: number}).code === 8 || (error as Error).message === 'Server does not support this extended request') return;
+      throw error;
+    }
+  } else {
+    const stat = await fs.statfs(path.dirname(items[0].destination));
+    available = stat.bsize * stat.bavail;
+  }
+  if (!Number.isFinite(available) || available < 0 || total <= available) return;
+  // Probe existing files only when the entire payload would not fit. All reused bytes
+  // still go through normal verification before being accepted.
+  let needed = total;
+  if (request.resume) {
+    const stat = (name: string) => uploading ? remoteStat(sftp, name) : localStat(name);
+    for (const item of items) {
+      cancelled(signal);
+      if (item.directory || !item.size) continue;
+      const published = items[0].directory && await stat(item.destination);
+      if (published && published.isFile() && published.size === item.size) needed -= item.size;
+      else {
+        const partial = await stat(`${item.destination}.gooeshell.part`);
+        if (partial?.isFile() && partial.size <= item.size) needed -= partial.size;
+      }
+    }
+  }
+  if (needed > available) throw new Error(`${uploading ? '远程' : '本地'}目标空间不足，需 ${needed} 字节，可用 ${available} 字节`);
+}
+
 export async function performSftpTransfer(
   sftp: SFTPWrapper, request: TransferRequest, info: TransferInfo,
   signal: AbortSignal, emit: (force?: boolean) => void, endpointKey: string,
-  remoteHash?: RemoteTransferHash, pausePoint?: PausePoint,
+  remoteHash?: RemoteTransferHash, pausePoint?: PausePoint, limited?: () => boolean,
 ): Promise<void> {
   trackSftp(sftp);
   const progress = new TransferProgress(info, emit, signal);
@@ -364,6 +415,10 @@ export async function performSftpTransfer(
   try {
     progress.phase('checking');
     const items = await plan(sftp, request, signal);
+    if (info.retryAttempt && info.filesTotal !== undefined && info.destination !== items[0].destination) throw new Error('重试时目标路径已改变，已停止传输');
+    info.done = 0;
+    info.filesDone = 0;
+    info.filesTotal = items.reduce((count, item) => count + Number(!item.directory), 0);
     info.total = validateSize(items.reduce((sum, item) => sum + item.size, 0));
     if (items[0]) info.destination = items[0].destination;
     // Reserve both names before writing anything. Downloads share one local namespace across servers.
@@ -372,6 +427,7 @@ export async function performSftpTransfer(
       if (!item.directory) reserve(`${item.destination}.gooeshell.part`);
     }
     emit(true);
+    await checkSpace(sftp, request, items, info.total, signal);
     for (const item of items) {
       cancelled(signal);
       const paused = pausePoint?.();
@@ -400,7 +456,8 @@ export async function performSftpTransfer(
         cancelled(signal);
         info.done += item.size; emit();
       } else if (uploading) await upload(sftp, item, request.resume, info, signal, emit, progress, remoteHash, pausePoint);
-      else await download(sftp, item, request.resume, info, signal, emit, progress, remoteHash, pausePoint);
+      else await download(sftp, item, request.resume, info, signal, emit, progress, remoteHash, pausePoint, limited);
+      info.filesDone++; emit();
     }
   } finally {
     for (const key of reserved) activeTargets.delete(key);
@@ -429,10 +486,10 @@ async function upload(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tran
     progress.phase('transferring');
     const buffer = Buffer.allocUnsafe(CHUNK);
     for (let position = offset; position < before.size;) {
-      const paused = pausePoint?.();
+      const count = Math.min(CHUNK, before.size - position);
+      const paused = pausePoint?.(count);
       if (paused) await paused;
       cancelled(signal);
-      const count = Math.min(CHUNK, before.size - position);
       if (await localRead(local, buffer, position, count) !== count) throw new Error('本地源文件提前结束，保留 .part');
       await new Promise<void>((resolve, reject) => sftp.write(remote!, buffer, 0, count, position, error => error ? reject(error) : resolve()));
       progress.transferred(count);
@@ -458,14 +515,15 @@ async function upload(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tran
     }
     cancelled(signal);
     // Standard SFTP v3 rename does not overwrite. Do not use posix-rename extension.
-    await new Promise<void>((resolve, reject) => sftp.rename(partial, item.destination, error => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => sftp.rename(partial, item.destination, error =>
+      error ? reject(new Error(`远程提交未确认，请检查目标文件：${error.message}`)) : resolve()));
   } finally {
     if (remote) await remoteClose(sftp, remote).catch(() => undefined);
     await local.close();
   }
 }
 
-async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: TransferInfo, signal: AbortSignal, emit: (force?: boolean) => void, progress: TransferProgress, remoteHash?: RemoteTransferHash, pausePoint?: PausePoint): Promise<void> {
+async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: TransferInfo, signal: AbortSignal, emit: (force?: boolean) => void, progress: TransferProgress, remoteHash?: RemoteTransferHash, pausePoint?: PausePoint, limited?: () => boolean): Promise<void> {
   const partial = `${item.destination}.gooeshell.part`;
   const existing = await localStat(partial);
   if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error('本地 .part 不是普通文件');
@@ -488,7 +546,7 @@ async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tr
     const completedBefore = info.done;
     info.done += offset; progress.phase('transferring');
     await downloadContents(local, sftp, remote, offset, before.size, signal,
-      bytes => progress.transferred(bytes), position => { info.done = completedBefore + position; emit(); }, pausePoint);
+      bytes => progress.transferred(bytes), position => { info.done = completedBefore + position; emit(); }, pausePoint, limited);
     progress.phase('checking');
     await local.sync();
     const verified = await verify(local, sftp, remote, item.source, before.size, signal, info, emit, 'final', remoteHash);

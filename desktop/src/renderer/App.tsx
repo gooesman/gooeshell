@@ -31,7 +31,7 @@ import type { AppEvent, AppSettings, ExternalEdit, CommandLibrary, SavedCommand,
 
 type Side = 'local' | 'remote';
 type Elevation = { elevated?: boolean; sudoPassword?: string };
-type Toast = { id: number; message: string; error?: boolean };
+type Toast = { id: number; message: string; error?: boolean; destination?: string };
 type SudoTask = { label: string; run: (elevation: Elevation) => Promise<unknown> };
 type Context = FileTarget & { x: number; y: number; entry?: FileEntry; entries: FileEntry[] };
 type TransferDraft = { sessionId: string; direction: TransferRequest['direction']; sources: string[]; destinationDir: string; connectionName: string };
@@ -93,6 +93,7 @@ export default function App() {
   const [transfers, setTransfers] = useState<TransferInfo[]>(() => readDownloadHistory());
   const [keepDownloads, setKeepDownloads] = useState(() => downloadHistoryEnabled());
   const [queuePaused, setQueuePaused] = useState(false);
+  const [rateLimit, setRateLimit] = useState(0);
   const [transferPanel, setTransferPanel] = useState<{ focusRequest?: { id: string } } | null>(null);
   const transferButton = useRef<HTMLButtonElement>(null);
   const showFiles = filesVisible && !zen;
@@ -141,7 +142,7 @@ export default function App() {
   const loadGeneration = useRef<Record<Side, number>>({ local: 0, remote: 0 });
   const [pendingRefresh, setPendingRefresh] = useState<Partial<Record<Side, string>>>({});
   const nextToast = useRef(0);
-  const notify = useCallback((message: string, error = false) => { const id = ++nextToast.current; setToasts(prev => [...prev.slice(-3), { id, message, error }]); setTimeout(() => setToasts(prev => prev.filter(toast => toast.id !== id)), error ? 10000 : 5000); }, []);
+  const notify = useCallback((message: string, error = false, destination?: string) => { const id = ++nextToast.current; setToasts(prev => [...prev.filter(t => !destination || !t.destination).slice(-3), { id, message, error, destination }]); setTimeout(() => setToasts(prev => prev.filter(toast => toast.id !== id)), error ? 10000 : 5000); }, []);
   const removeTransferRow = (id: string) => {
     deletedTransfers.current.add(id);
     transferRequests.current.delete(id);
@@ -280,6 +281,7 @@ export default function App() {
     setTransfers(previous => updateTransferRows(previous, transfer));
     if (transfer.state === 'completed') {
       transferRequests.current.delete(transfer.id);
+      if (transfer.direction === 'download') notify(`下载完成 · ${transfer.name}`, false, transfer.destination);
       const side = transfer.direction === 'download' ? 'local' : 'remote';
       const target = transfer.direction === 'server' ? transfer.targetSessionId : transfer.sessionId;
       if (side === 'local' || target === activeRef.current) setPendingRefresh(previous => ({ ...previous, [side]: target }));
@@ -516,6 +518,11 @@ export default function App() {
       <TransferWorkspace transfers={transfers} busyIds={busyTransfers} onClose={() => { closeTransfers(); transferButton.current?.focus(); }}
         focusRequest={transferPanel.focusRequest} cancel={controlTransfer} retry={retryTransfer} context={showTransferMenu}
         clearFinished={clearFinishedTransfers} paused={queuePaused}
+        pauseOne={(id, value) => void api.pauseTransfer(id, value).catch(error => notify(errorText(error), true))}
+        rateLimit={rateLimit} changeRate={async rate => {
+          try { await api.setTransferRate(rate); setRateLimit(rate); }
+          catch (error) { notify(errorText(error), true); }
+        }}
         togglePause={async () => {
           try { await api.pauseTransfers(!queuePaused); setQueuePaused(!queuePaused); }
           catch (error) { notify(errorText(error), true); }
@@ -600,6 +607,10 @@ export default function App() {
       {context.side === 'local' && <button role="menuitem" onClick={() => { void api.showInFolder(context.entry?.path || context.basePath).catch(error => notify(errorText(error), true)); setContext(null); }}>在资源管理器中显示</button>}
       {context.side === 'remote' && <><hr/><button role="menuitemcheckbox" aria-checked={!!following[context.sessionId]} disabled={!remoteConnected} onClick={() => { toggleFollow(); setContext(null); }}>{following[context.sessionId] ? '暂停跟随终端目录' : '跟随终端目录'}<span className="menu-end">{following[context.sessionId] ? '✓' : ''}</span></button>{context.entry && <><button role="menuitem" disabled={!fileTargetLive(context)} onClick={() => { setPermissions({...context, entry: context.entry!}); setContext(null); }}>权限与属性<span className="menu-end">rwx</span></button>{context.entry.name.endsWith('.sh') && context.entry.type !== 'directory' && <><hr/><button role="menuitem" disabled={!fileTargetLive(context)} onClick={() => { runFile(context.entry!, false, false, context); setContext(null); }}>运行脚本</button><button role="menuitem" disabled={!fileTargetLive(context)} onClick={() => { runFile(context.entry!, true, false, context); setContext(null); }}>赋予执行权限并运行</button><button role="menuitem" disabled={!fileTargetLive(context)} onClick={() => { runFile(context.entry!, false, true, context); setContext(null); }}>使用 sudo 运行…</button></>}</>}</>}
     </FileContextMenu>}
-    <div className="toast-stack" aria-live="polite">{toasts.map(toast => <div key={toast.id} className={`toast${toast.error ? ' error' : ''}`}><button title="关闭提示" onClick={() => setToasts(prev => prev.filter(item => item.id !== toast.id))}>×</button>{toast.message}</div>)}</div>
+    <div className="toast-stack" aria-live="polite">{toasts.map(toast => <div key={toast.id} className={`toast${toast.error ? ' error' : ''}`}><button title="关闭提示" onClick={() => setToasts(prev => prev.filter(item => item.id !== toast.id))}>×</button>{toast.message}
+      {toast.destination && <button className="toast-folder" onClick={() => {
+        setToasts(prev => prev.filter(item => item.id !== toast.id));
+        void api.showInFolder(toast.destination!).catch(error => notify(errorText(error), true));
+      }}>打开所在文件夹</button>}</div>)}</div>
   </div>;
 }

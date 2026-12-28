@@ -54,7 +54,7 @@ async function createFromMenu(side, label) { await blankContext(side); await cli
 const transferRow = id => `.transfer-row[data-transfer-id=${JSON.stringify(id)}]`;
 const oneTransferActive = () => evaluate(visible('[aria-label="传输管理"] [aria-label="1 个传输任务进行中"]'));
 async function openTransfersWithoutToasts() {
-  await evaluate(`document.querySelectorAll('.toast-stack button').forEach(button => button.click())`);
+  await evaluate(`document.querySelectorAll('.toast-stack [title="关闭提示"]').forEach(button => button.click())`);
   if (!await evaluate(visible('.transfer-popover'))) await click('传输管理', '.titlebar');
 }
 async function addTransfer(id, origin = 'manual') {
@@ -441,6 +441,16 @@ async function run() {
   await click('暂停队列', '.transfer-area');
   await click('继续队列', '.transfer-area');
   assert.deepEqual((await mutationCalls('pauseTransfers')).map(c => c.request.paused), [true, false]);
+  await click('暂停此任务', transferRow(metricsId));
+  assert.equal(await metricText('transfer-status'), '已暂停');
+  assert.match(await metricText('transfer-stats'), /3 \/ 7 个文件/);
+  await click('恢复此任务', transferRow(metricsId));
+  assert.deepEqual((await mutationCalls('pauseTransfer')).map(c => c.request), [{id:metricsId,paused:true},{id:metricsId,paused:false}]);
+  for (const rate of [1048576, 0]) {
+    await evaluate(`(() => {const el=document.querySelector('[aria-label="单任务限速"]'); el.value='${rate}'; el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until(async () => (await mutationCalls('setTransferRate')).at(-1)?.request.rate === rate, 'rate limit');
+  }
+  result.checks.perTransferControls = true;
   await fill('.transfer-search input', 'METRICS-Transfer');
   assert.equal(await evaluate("document.querySelectorAll('.transfer-row').length"), 1);
   await evaluate(`(() => {const x=document.querySelector('.transfer-tools select'); x.value='manual'; x.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -537,6 +547,8 @@ async function run() {
   result.checks.archiveVerificationAndStageChangesStayCurrent = true;
 
   phase = 'only completed downloads reveal the saved item in its local folder';
+  await click('打开所在文件夹', '.toast-stack');
+  assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt']);
   await openTransfersWithoutToasts();
   const hasReveal = () => evaluate('[...document.querySelectorAll(".context-menu button")].some(button => button.textContent === "打开所在文件夹")');
   await context(transferRow(metricsId));
@@ -544,7 +556,7 @@ async function run() {
   await click('打开所在文件夹', '.context-menu');
   assert.equal(await evaluate(visible('.context-menu')), false);
   assert.equal(await evaluate(visible(transferRow(metricsId))), true);
-  assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt']);
+  assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt', downloadDir + '\\renamed.txt']);
   await context(transferRow(metricsId));
   await click('复制本地路径', '.context-menu');
   assert.equal((await mutationCalls('writeClipboard')).at(-1).request.text, downloadDir + '\\renamed.txt');
@@ -557,7 +569,7 @@ async function run() {
   await click('打开所在文件夹', '.context-menu');
   assert.equal(await evaluate(visible('.context-menu')), false);
   assert.equal(await evaluate(visible(packedDownloadRow)), true);
-  assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt', archiveDownloadDir + '\\alpha.txt']);
+  assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt', downloadDir + '\\renamed.txt', archiveDownloadDir + '\\alpha.txt']);
   await context(transferRow(queuedIds[2]));
   assert.equal(await hasReveal(), false, 'completed upload');
   await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}))');

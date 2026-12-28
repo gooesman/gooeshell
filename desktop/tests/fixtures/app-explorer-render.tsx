@@ -98,6 +98,13 @@ api.externalEditAction = async request => {
 };
 api.showInFolder = async path => { calls.push({ method: 'showInFolder', request: { path } }); };
 api.pauseTransfers = async paused => { calls.push({ method: 'pauseTransfers', request: { paused } }); };
+api.pauseTransfer = async (id, paused) => {
+  calls.push({ method: 'pauseTransfer', request: { id, paused } });
+  const transfer = control.transfers.find(item => item.id === id)!;
+  Object.assign(transfer, { paused, individuallyPaused: paused, filesDone: 3, filesTotal: 7 });
+  control.emit({ type: 'transfer', transfer: { ...transfer } });
+};
+api.setTransferRate = async rate => { calls.push({ method: 'setTransferRate', request: { rate } }); };
 api.writeClipboard = async text => { calls.push({ method: 'writeClipboard', request: { text } }); };
 api.transfer = async request => {
   calls.push({ method: 'transfer', request: { ...request } });

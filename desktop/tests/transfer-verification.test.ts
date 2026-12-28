@@ -274,6 +274,131 @@ test('different servers cannot write the same local download or its partial duri
   assert.deepEqual(await f.result(), data);
 });
 
+test('space checks count only missing bytes and reject a shortfall before any writes', async t => {
+  const data = contents(2 * CHUNK), prefix = data.subarray(0, CHUNK);
+  for (const direction of ['upload', 'download'] as const) {
+    const f = await fixture(t, direction, data, prefix);
+    let free = CHUNK - 1;
+    if (direction === 'upload') {
+      f.sftp.wrapper.ext_openssh_statvfs = (_name, callback) => callback(undefined, { f_frsize: 1n, f_bavail: BigInt(free) });
+    } else {
+      t.mock.method(fs, 'statfs', async () => ({ bsize: 1, bavail: free }));
+    }
+    await assert.rejects(f.run(), /空间不足/);
+    assert.equal(f.sftp.writes.length, 0);
+    assert.deepEqual(await f.partial(), prefix);
+    await f.assertUnpublished();
+    free = CHUNK;
+    await f.run();
+    assert.deepEqual(await f.result(), data);
+    assert.equal(f.info.filesDone, 1);
+    assert.equal(f.info.filesTotal, 1);
+  }
+});
+
+function transferService(f: Awaited<ReturnType<typeof fixture>>, onEvent: (info: TransferInfo) => void = () => {}) {
+  const service = new SshService(event => { if (event.type === 'transfer') onEvent(event.transfer); }, 'unused');
+  const id = f.request.sessionId;
+  service['sessions'].set(id, { id, profile: { host: 'fixture', port: 22 } } as any);
+  service['openClient'] = async () => ({
+    sftp(callback: Callback<SFTPWrapper>) { callback(undefined, f.sftp.wrapper); }, destroy() {},
+  }) as unknown as Client;
+  return service;
+}
+
+test('live transfer limits charge only new payload in both directions and can be cancelled during a wait', async t => {
+  for (const direction of ['upload', 'download'] as const) {
+    const data = contents(3 * CHUNK), f = await fixture(t, direction, data, data.subarray(0, 2 * CHUNK));
+    const service = transferService(f);
+    service.setTransferRate(CHUNK * 5);
+    const start = performance.now(), id = service.transfer(f.request);
+    const result = await service.waitTransfer({ requestId: 'end', transferId: id, timeoutMs: 3000 });
+    assert.equal(result.state, 'completed');
+    assert.ok(performance.now() - start >= 180);
+    assert.deepEqual(await f.result(), data);
+    const blocked = await fixture(t, direction, data);
+    const limited = transferService(blocked, info => {
+      if (info.state === 'transferring') setImmediate(() => limited.cancelTransfer(info.id));
+    });
+    limited.setTransferRate(1);
+    const transferId = limited.transfer(blocked.request);
+    assert.equal((await limited.waitTransfer({ requestId: 'cancel', transferId, timeoutMs: 1000 })).state, 'cancelled');
+    await blocked.assertUnpublished();
+    assert.equal(blocked.sftp.writes.length + blocked.sftp.reads.length, 0);
+  }
+});
+
+test('a transient failure reuses the verified prefix without double-counting or changing transfer IDs', async t => {
+  const data = contents(3 * CHUNK), f = await fixture(t, 'upload', data);
+  const service = transferService(f);
+  const write = f.sftp.write.bind(f.sftp);
+  let dropped = false;
+  f.sftp.write = (handle, buffer, offset, length, position, callback) => {
+    if (position === CHUNK && !dropped) {
+      dropped = true;
+      return callback(new Error('No response from server'), undefined);
+    }
+    write(handle, buffer, offset, length, position, callback);
+  };
+  const id = service.transfer(f.request);
+  const result = await service.waitTransfer({ requestId: 'retry', transferId: id, timeoutMs: 5000 });
+  assert.equal(result.state, 'completed');
+  assert.equal(result.id, id);
+  assert.equal(result.retryAttempt, 1);
+  assert.equal(result.done, data.length);
+  assert.deepEqual(f.sftp.writes.map(write => write.position), [0, CHUNK, 2 * CHUNK]);
+  assert.deepEqual(await f.result(), data);
+});
+
+test('individual pause interrupts an active rate wait and survives global pause changes', { timeout: 3000 }, async t => {
+  const data = contents(2 * CHUNK), f = await fixture(t, 'download', data);
+  let started!: () => void, paused!: () => void;
+  const moving = new Promise<void>(resolve => { started = resolve; });
+  const stopped = new Promise<void>(resolve => { paused = resolve; });
+  const service = transferService(f, info => {
+    if (info.state === 'transferring') (info.paused ? paused : started)();
+  });
+  service.setTransferRate(1);
+  const id = service.transfer(f.request);
+  t.after(() => service.cancelTransfer(id));
+  await moving;
+  service.pauseTransfer(id, true);
+  await stopped;
+  service.pauseTransfers(true);
+  service.setTransferRate(0);
+  service.pauseTransfers(false);
+  assert.equal(service.readTransfer(id).paused, true);
+  assert.equal(f.sftp.reads.length, 0);
+  service.pauseTransfers(true);
+  service.pauseTransfer(id, false);
+  assert.equal(service.readTransfer(id).paused, true);
+  service.pauseTransfers(false);
+  const result = await service.waitTransfer({ requestId: 'finish', transferId: id, timeoutMs: 1500 });
+  assert.equal(result.state, 'completed');
+  assert.deepEqual(await f.result(), data);
+});
+
+test('never replays a rename with a lost reply or retries a failed integrity check', async t => {
+  for (const lostReply of [true, false]) {
+    const data = contents(CHUNK), f = await fixture(t, 'upload', data);
+    const service = transferService(f);
+    if (lostReply) {
+      const rename = f.sftp.rename.bind(f.sftp);
+      f.sftp.rename = (source, destination, callback) => rename(source, destination, () =>
+        callback(new Error('No response from server'), undefined));
+    } else {
+      f.sftp.corruptAt = 1;
+      f.info.state = 'checking';
+    }
+    const id = service.transfer(f.request);
+    const result = await service.waitTransfer({ requestId: 'finish', transferId: id, timeoutMs: 2000 });
+    assert.equal(result.state, 'failed');
+    assert.equal(result.retryAttempt, undefined);
+    assert.match(result.error!, lostReply ? /未确认/ : /不一致/);
+    assert.equal(f.sftp.published.length, lostReply ? 1 : 0);
+  }
+});
+
 test('a directory cannot use another entry as a partial or a Windows case alias', async t => {
   const data = contents(CHUNK);
   for (const alias of process.platform === 'win32' ? ['a.gooeshell.part', 'A'] : ['a.gooeshell.part']) {
@@ -319,6 +444,8 @@ for (const direction of ['upload', 'download'] as const) {
     f.sftp.put(remote + '/a', data);
     await f.run(f.hash);
     assert.equal(f.info.done, 2 * data.length);
+    assert.equal(f.info.filesDone, 3);
+    assert.equal(f.info.filesTotal, 3);
     assert.equal(f.info.done, f.info.total);
     assert.equal(f.samples.find(value => value.state === 'transferring')?.done, data.length + prefix.length);
     assert.deepEqual(f.sftp.node(remote + '/b').bytes, data);

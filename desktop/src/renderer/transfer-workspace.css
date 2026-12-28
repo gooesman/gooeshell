@@ -148,6 +148,14 @@
 @keyframes transfer-stage-progress { from { transform:translateX(-110%); } to { transform:translateX(260%); } }
 @media (prefers-reduced-motion:reduce) { .transfer-progress.indeterminate>span { animation:none; opacity:.6; } }
 
+.toast:has(.toast-folder) { overflow-wrap: anywhere; }
+.toast .toast-folder { text-decoration: underline; }
+.transfer-error > div { color: var(--text-muted); }
+
+@container transfers (max-width: 550px) {
+  .transfer-tools { flex-wrap: wrap; }
+  .transfer-tools .transfer-search { flex-basis: 150px; }
+}
 @container transfers (max-width: 430px) {
   .transfer-tools { flex-wrap: wrap; padding-inline: 10px; gap: 6px; }
   .transfer-tools .transfer-search { flex-basis: 135px; }
