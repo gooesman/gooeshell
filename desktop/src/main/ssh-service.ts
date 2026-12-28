@@ -1,5 +1,4 @@
 import { promises as fs } from 'node:fs';
-import { setTimeout as waitToReconnect } from 'node:timers/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -396,7 +395,7 @@ export class SshService {
       }
       client.destroy();
       try {
-        await waitToReconnect(1000, undefined, { signal: session.abort.signal });
+        await delay(1000, undefined, { signal: session.abort.signal });
         // openClient checks the original fingerprint before accepting the transport.
         const next = await this.openClient(session);
         if (session.closed || this.stopped) { next.destroy(); return; }

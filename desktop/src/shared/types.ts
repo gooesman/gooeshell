@@ -1,7 +1,7 @@
 import type {BackupCatalog,BackupSelection} from './backup';
 import type {FontFamilyInfo} from './font-types';
 import type {McpStatus} from './mcp';
-import type {UpdateRelease} from './update';
+import type {MaintenanceStatus,UpdateRelease} from './update';
 export type ConnectionIcon = 'server' | 'cloud' | 'database' | 'router' | 'code' | 'folder';
 export interface ConnectionGroup { id: string; name: string; icon: ConnectionIcon; order: number; }
 export interface MoveConnectionsRequest { ids:string[]; groupId?:string; beforeId?:string; }
@@ -136,6 +136,8 @@ export interface DesktopApi {
   checkUpdate():Promise<UpdateRelease>;
   downloadUpdate(name:string):Promise<{file:string;canInstall:boolean}|null>;
   installUpdate():Promise<boolean>;
+  rollbackUpdate():Promise<boolean>;
+  maintenanceStatus():Promise<MaintenanceStatus>;
   cancelUpdate():Promise<void>;
   backupContents():Promise<BackupCatalog>;
   exportConfig(request:{passphrase:string;selection:BackupSelection;keyPassphrases?:Record<string,string>}):Promise<{file:string;omitted:string[];warnings:string[]}|{missing:{id:string;label:string}[]}|null>;

@@ -5,6 +5,7 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import type {BridgeCommandResult,BridgeTaskRead,BridgeTaskResult,McpStatus} from '../shared/mcp';
 import type {TransferInfo} from '../shared/types';
+import {adapterPaths} from './bridge-client';
 import {packageVersion,parseMcpCall,type McpToolName} from './mcp-tools';
 
 const waitLimit=8,operationLimit=8,controlReserve=2;
@@ -13,6 +14,7 @@ const errorMessage=(error:unknown)=>error instanceof Error?error.message:String(
 
 export class McpBridge {
   private server?:Server;
+  lastCodex?:{version:string;pathMatch:boolean;observedAt:number};
   private token='';
   private port=0;
   private active=new Map<AbortController,'pending'|'wait'|'operation'>();
@@ -141,11 +143,17 @@ export class McpBridge {
       if([...this.active.values()].filter(value=>value===group).length>=limit)return busy();
       this.active.set(controller,group);
       const value=await this.invoke(call.name,call.args,controller.signal);
-      controller.signal.throwIfAborted();reply(200,{value});
+      controller.signal.throwIfAborted();
+      const report=body.codex;
+      if(this.config?.args.length===2&&typeof report?.version==='string'&&/^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(report.version)&&typeof report.paths==='string'&&/^[a-f0-9]{64}$/.test(report.paths)){
+        this.lastCodex={version:report.version,pathMatch:report.paths===adapterPaths(this.config.command,this.config.args[0],this.config.args[1]),observedAt:Date.now()};
+      }
+      reply(200,{value});
     }catch(error){reply(400,{error:error instanceof Error?error.message:'MCP 操作失败'});}
     finally{response.removeListener('close',cancel);this.active.delete(controller);}
   }
   private async close(){
+    this.lastCodex=undefined;
     clearInterval(this.maintenance);this.maintenance=undefined;
     const server=this.server;this.server=undefined;this.token='';
     for(const controller of this.active.keys())controller.abort();

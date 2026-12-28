@@ -12,6 +12,24 @@
 .dialog-path { white-space:pre-wrap; }
 @container (max-width:500px) { .file-follow-button span { display:none; } }
 .file-pane { container-type:inline-size; }
+@container (max-width: 380px) {
+  .file-pane-toolbar { gap: 1px; padding-inline: 3px; }
+  .file-pane-toolbar .pane-label { display: none; }
+  .file-pane-toolbar .icon-button { min-width: 20px; width: 20px; }
+}
+.files-section-bar button:disabled { color: var(--text-subtle); cursor: default; }
+.directory-favorites { overflow-wrap: anywhere; }
+.directory-favorites > div { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); }
+.favorite-path { min-width: 0; flex: 1; text-align: left; font: 12px var(--mono); padding: 10px 0; }
+.favorite-path:hover { text-decoration: underline; }
+.file-comparison > header, .compare-line { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.file-comparison > header > div, .compare-line > div { overflow-wrap: anywhere; min-width: 0; padding: 7px; }
+.compare-line > div { display: flex; gap: 10px; background: var(--surface-raised); border-bottom: 1px solid var(--border); }
+.compare-line > div:first-child { border-left: 2px solid var(--danger); }
+.compare-line > div:last-child { border-left: 2px solid var(--connected); }
+.compare-line > div:empty { border-color: transparent; background: none; }
+.compare-line span { font: 12px var(--mono); color: var(--text-muted); }
+.compare-line code { font: 12px/1.6 var(--mono); white-space: pre-wrap; }
 .toast-stack { pointer-events:none; }
 .toast-stack .toast { pointer-events:auto; }
 .app-shell .files-area { min-height:260px; }

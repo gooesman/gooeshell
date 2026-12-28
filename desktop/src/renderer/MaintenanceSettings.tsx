@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import {api} from './api';
-import type {UpdateRelease} from '../shared/update';
+import type {MaintenanceStatus,UpdateRelease} from '../shared/update';
 import type {AppSettings} from '../shared/types';
 
 import BackupScope,{emptySelection} from './BackupScope';
@@ -17,6 +17,13 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
  const [feedback,setFeedback]=useState<'update'|'export'|'import'>('import');
  const [missingKeys,setMissingKeys]=useState<{id:string;label:string}[]>([]),[keyAnswers,setKeyAnswers]=useState<Record<string,string>>({});
  const [revision,setRevision]=useState(0);
+ const [status,setStatus]=useState<MaintenanceStatus|null>(),[refresh,setRefresh]=useState(0);
+ useEffect(()=>{
+   if(busy)return;
+   let active=true;
+   api.maintenanceStatus().then(value=>{if(active)setStatus(value);}).catch(()=>{if(active)setStatus(null);});
+   return ()=>{active=false;};
+ },[busy,refresh]);
  useEffect(()=>{
    let active=true;
    api.backupContents().then(data=>{if(active){setCatalog(data);setExportScope(ordinarySelection(data));}})
@@ -49,7 +56,18 @@ export default function MaintenanceSettings({onBusyChange,onImported}:{onBusyCha
   {release?.newer&&release.assets.map(asset=><button key={asset.name} className="button secondary" disabled={busy} style={{margin:'8px 8px 0 0'}} onClick={()=>void perform(async()=>{setDownloaded(null);setProgress({received:0,total:asset.size});const file=await api.downloadUpdate(asset.name);if(file){setDownloaded(file);setNotice('更新包下载并校验完成。');}},'update')}>下载 {asset.name}</button>)}
   {busy&&progress&&<div className="settings-description">下载中 {Math.floor(progress.received/progress.total*100)}% <button className="text-button" onClick={()=>void api.cancelUpdate()}>取消下载</button></div>}
   {downloaded&&<div className="settings-description">{downloaded.canInstall&&<button className="button primary" disabled={busy} onClick={()=>void perform(async()=>{if(await api.installUpdate())setNotice('正在关闭；如取消退出，可再次尝试安装。');},'update')}>安装并重启</button>} <button className="text-button" onClick={()=>void api.showInFolder(downloaded.file)}>在文件夹中显示更新包</button></div>}
+  {status?.previous&&<div className="settings-description">候选版本 {status.previous}，执行前会校验当前目录和候选版本的文件。 <button className="button secondary" disabled={busy} onClick={()=>void perform(async()=>{if(await api.rollbackUpdate())setNotice('正在关闭并准备回退。');},'update')}>回退到 {status.previous}</button></div>}
   {feedback==='update'&&feedbackMessage}
+  <h3 style={{marginTop:24}}>运行诊断 <button className="text-button" disabled={busy} onClick={()=>setRefresh(value=>value+1)}>刷新诊断</button></h3>
+  <div className="settings-description" aria-live="polite">
+   {status?<><div>GooeShell {status.version} · {status.update}</div>
+    {status.maintenance&&<div>{status.maintenance}{!status.previous&&' 当前没有可验证的更早版本。'}</div>}
+    <div>MCP 桥接 · {status.mcp?'已开启':'未开启'}</div>
+    <div>Codex · {status.codex?<>{new Date(status.codex.observedAt).toLocaleString()} 上报的适配器 {status.codex.version}，版本{status.codex.version===status.version?'一致':'不一致'}，路径{status.codex.pathMatch?'一致':'不一致'}。仅代表最近上报的客户端。</>:'尚无 Codex 调用记录，无法确认版本和路径。'}</div>
+    <div>SSH · {status.ssh?status.ssh+' 个已连接会话':'未连接'}</div>
+    <div>SFTP · {status.sftp.listed+status.sftp.failed?'当前会话最近一次目录读取成功 '+status.sftp.listed+' 个，失败 '+status.sftp.failed+' 个':'尚未读取目录，无法确认'}</div>
+   </>:status===null?'无法读取运行状态':'正在读取运行状态…'}
+  </div>
   <h3 style={{marginTop:28}}>配置备份</h3>
   <p className="settings-description">选择要导出的内容，并设置备份密码。换电脑时可勾选 SSH 私钥文件。有私钥口令时也请勾选已保存的口令。背景图片仅保存路径。</p>
   {catalog&&<BackupScope catalog={catalog} value={exportScope} onChange={next=>{setExportScope(next);setMissingKeys([]);setKeyAnswers({});}} disabled={busy}/>}

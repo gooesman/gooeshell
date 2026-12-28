@@ -46,6 +46,11 @@ async function run(){
  await call('saveCommandGroup',{id:command.groupId,name:'Demo commands',order:0});
  await call('saveCommand',command);
  await evalJs('document.querySelector(\'.titlebar [aria-label="设置"]\').click()');await click('更新与备份');
+ phase='diagnostics';await click('刷新诊断');
+ await until('document.body.innerText.includes("尚无 Codex 调用记录") && document.body.innerText.includes("尚未读取目录")');
+ const status=await call('maintenanceStatus');
+ assert.equal(status.ssh,0);assert.equal(status.mcp,false);assert.equal(status.previous,undefined);
+ assert(!JSON.stringify(status).includes(dir));result.checks.diagnostics=true;
  phase='check and download';await click('检查更新');await until('document.body.innerText.includes("发现新版本 9.9.9")');
  await click('下载 '+assetName);await until('document.body.innerText.includes("更新包下载并校验完成")');assert.deepEqual(await fs.readFile(archive),payload);result.checks.update=true;
  phase='retry check after download';

@@ -28,7 +28,8 @@ import {confirmExternalEditorExit} from './external-editor-close';
 import {launchExternalEditor,externalEditorCommand,externalEditorForFile} from './external-editor-launch';
 import {checkForUpdate,type UpdatePlatform} from './update-check';
 import {downloadUpdate} from './update-download';
-import {prepareWindowsUpdate,launchWindowsUpdate,discardWindowsUpdate,confirmWindowsUpdate,type WindowsUpdatePlan} from './update-install';
+import {prepareWindowsUpdate,prepareWindowsRollback,launchWindowsUpdate,discardWindowsUpdate,confirmWindowsUpdate,type WindowsUpdatePlan} from './update-install';
+import {cleanInstallation,confirmInstallation,inspectInstallation} from './update-history';
 import {encryptBackup,decryptBackup,validateBackupPassword} from './portable-backup';
 import {backupCatalog,readPortableConfig,collectPortableConfig,completeBackupKeyPassphrases,importPortableConfig,validatePortableConfig,type PortableConfig} from './portable-config';
 import type {UpdateAsset,UpdateRelease} from '../shared/update';
@@ -153,7 +154,11 @@ if(primaryInstance)app.whenReady().then(async()=>{
  const sendEvent=(event:AppEvent)=>{if(win&&!win.isDestroyed())win.webContents.send('gooeshell:event',event);};
  externalEditor=new ExternalEditorService(path.join(app.getPath('userData'),'external-editor'),{read:(sessionId,path)=>remote('readTextFile',{sessionId,path}),write:request=>remote('writeTextFile',request),launch:async file=>launchExternalEditor(externalEditorForFile(await store.settings(),file),file,value=>shell.openPath(value)),changed:edits=>sendEvent({type:'externalEdits',edits})});
  await externalEditor.load();
- const trackClosed=(id:string)=>{externalEditor.disconnected(id);sessionProfiles.delete(id);sessionLoginPasswords.delete(id);bridgeSessions.delete(id);closedSessions.add(id);if(closedSessions.size>1000)closedSessions.delete(closedSessions.values().next().value!);};
+ const sftpResults=new Map<string,boolean>();
+ const windowsUpdate=process.platform==='win32'&&app.isPackaged;
+ const installation=path.dirname(process.execPath),userData=app.getPath('userData'),version=app.getVersion();
+ let maintenance=windowsUpdate?'正在检查更新记录…':undefined,updateStatus='本次启动后尚未检查';
+ const trackClosed=(id:string)=>{externalEditor.disconnected(id);sessionProfiles.delete(id);sftpResults.delete(id);sessionLoginPasswords.delete(id);bridgeSessions.delete(id);closedSessions.add(id);if(closedSessions.size>1000)closedSessions.delete(closedSessions.values().next().value!);};
  localPty=new LocalPtyService(event=>{if(event.type==='sessionClosed')trackClosed(event.sessionId);sendEvent(event);});
  const hostQuestions=new Set<string>();
  let restarts:number[]=[];
@@ -201,13 +206,30 @@ if(primaryInstance)app.whenReady().then(async()=>{
   const request:any=args[0];
   if(localPty.has(request?.sessionId)&&(remoteMethods.has(method)||method==='sendSudoPassword'||request.side==='remote'&&['readFile','readTextFile','writeFile','writeTextFile','mkdir','createFile','removeFile','rename'].includes(method)))throw new Error('本地终端不支持 SSH、远程目录或 sudo 密码操作');
   if(method==='transfer'||method==='serverTransfer')return remote(method,request,'manual');
+  if(method==='remoteList'&&!request.elevated){
+   try{const result=await remote(method,...args);if(sessionProfiles.has(request.sessionId))sftpResults.set(request.sessionId,true);return result;}
+   catch(error){if(sessionProfiles.has(request.sessionId))sftpResults.set(request.sessionId,false);throw error;}
+  }
   if(remoteMethods.has(method)){const result=await remote(method,...args);if(method==='confirmHostKey')hostQuestions.delete(args[0] as string);return result;}
   const value:any=args[0];
   switch(method){
+   case 'maintenanceStatus':{
+    const listed=[...sftpResults.values()].filter(Boolean).length;
+    const status={version,mcp:!!mcpBridge?.status().enabled,codex:mcpBridge?.lastCodex,ssh:sessionProfiles.size,
+     sftp:{listed,failed:sftpResults.size-listed},update:updateDownload?'下载中':updatePreparing||pendingUpdate?'正在准备安装':downloadedUpdate?'更新包已校验':updateStatus,maintenance};
+    if(!windowsUpdate)return status;
+    try{return{...status,...await inspectInstallation(installation,userData,version)};}
+    catch{return{...status,maintenance:'无法验证上一版或更新记录，已保留相关文件。'};}
+   }
    case 'checkUpdate':{
     latestUpdate=undefined;downloadedUpdate=undefined;
     if(!['win32','darwin','linux'].includes(process.platform))throw new Error('当前平台尚不支持更新检查');
-    latestUpdate=await checkForUpdate(app.getVersion(),process.platform as UpdatePlatform,process.arch);return latestUpdate;
+    updateStatus='正在检查';
+    try{
+     latestUpdate=await checkForUpdate(app.getVersion(),process.platform as UpdatePlatform,process.arch);
+     updateStatus=latestUpdate.newer?'发现正式版 '+latestUpdate.version:'未发现更高版本';
+     return latestUpdate;
+    }catch(error){updateStatus='上次检查失败';throw error;}
    }
    case 'downloadUpdate':{
     const asset=latestUpdate?.newer&&latestUpdate.assets.find(item=>item.name===value);
@@ -221,14 +243,30 @@ if(primaryInstance)app.whenReady().then(async()=>{
     finally{if(updateDownload===controller)updateDownload=undefined;}
    }
    case 'cancelUpdate':updateDownload?.abort();return;
+   case 'rollbackUpdate':
    case 'installUpdate':{
-    if(!app.isPackaged||process.platform!=='win32'||!downloadedUpdate?.asset.name.endsWith('-win-x64.zip'))throw new Error('此版本需要手动安装更新包');
+    const rollback=method==='rollbackUpdate';
+    const download=downloadedUpdate;
+    if(!windowsUpdate||!rollback&&!download?.asset.name.endsWith('-win-x64.zip'))throw new Error('此版本需要手动安装更新包');
     if(pendingUpdate||updatePreparing)throw new Error('更新已在准备中');
     updatePreparing=true;
     try{
-     const answer=await dialog.showMessageBox(win,{type:'question',title:'安装更新',message:'退出 GooeShell 并安装更新？',detail:'当前连接会断开；未保存的文件仍会按退出流程确认。程序会保留旧版本目录。',buttons:['取消','退出并更新'],defaultId:0,cancelId:0,noLink:true});
+     const previous=rollback?(await inspectInstallation(installation,userData,version)).previous:undefined;
+     if(rollback&&!previous)throw new Error('没有可验证的上一正式版');
+     const answer=await dialog.showMessageBox(win,{type:'question',title:rollback?'回退版本':'安装更新',message:rollback?'退出 GooeShell 并从 '+version+' 回退至 '+previous+'？':'退出 GooeShell 并安装更新？',
+      detail:'当前连接会断开，未保存的文件仍会按退出流程确认。'+(rollback?'先校验当前目录和候选版本的文件，校验失败会停止回退。保留当前程序目录和用户配置。旧版可能无法识别新版设置，建议先导出配置。':'程序会保留旧版本目录。'),
+      buttons:['取消',rollback?'退出并回退':'退出并更新'],defaultId:0,cancelId:0,noLink:true});
      if(answer.response!==1)return false;
-     pendingUpdate=await prepareWindowsUpdate(downloadedUpdate.file,downloadedUpdate.asset,process.execPath,app.getPath('userData'));
+     const plan=previous?await prepareWindowsRollback(installation,userData,version,previous):await prepareWindowsUpdate(download!.file,download!.asset,process.execPath,userData,version);
+     if(plan.unregistered){
+      let proceed=false;
+      try{
+       const choice=await dialog.showMessageBox(win,{type:'warning',title:'无法登记回退版本',message:'本次更新后将无法在应用内回退。',detail:'下载包已校验。继续更新会保留旧程序目录，需手动恢复。',buttons:['取消','仍然更新'],defaultId:0,cancelId:0,noLink:true});
+       proceed=choice.response===1;
+      }finally{if(!proceed)await discardWindowsUpdate(plan);}
+      if(!proceed)return false;
+     }
+     pendingUpdate=plan;
      win.close();return true;
     }finally{updatePreparing=false;}
    }
@@ -625,7 +663,13 @@ if(primaryInstance)app.whenReady().then(async()=>{
  const dev=process.env.GOOESHELL_DEV_URL;
  if(dev){if(!/^http:\/\/127\.0\.0\.1:5173\/?$/.test(dev))throw new Error('Invalid development URL');await win.loadURL(dev);}else await win.loadFile(path.join(__dirname,'../../dist/index.html'));
  win.show();
- if(process.platform==='win32'&&app.isPackaged)await confirmWindowsUpdate(app.getPath('userData')).catch(()=>sendEvent({type:'notice',message:'新版已启动，但无法写入更新确认。'}));
+ if(windowsUpdate){
+  const helper=await confirmWindowsUpdate(userData).catch(()=>sendEvent({type:'notice',message:'新版已启动，但无法写入更新确认。'}));
+  if(helper)await confirmInstallation(installation,userData,version,helper).catch(()=>sendEvent({type:'notice',message:'本次更新未能登记，无法确认上一版。'}));
+  void cleanInstallation(installation,userData,version,file=>shell.trashItem(file)).then(result=>{
+   maintenance='本次移至回收站 '+result.recycled+' 项'+(result.retained?'，另有 '+result.retained+' 个目录已保留，请检查来源、内容或占用。':'。');
+  }).catch(()=>{maintenance='无法检查更新记录，未确认的文件已保留。';});
+ }
  const updateFailure=path.join(app.getPath('userData'),'updates','last-error.txt');
  try{await fs.unlink(updateFailure);void dialog.showMessageBox(win,{type:'error',title:'更新未完成',message:'更新未能完成，程序目录和配置已保留。',detail:'可能是新版启动失败或程序目录被占用，请检查应用数据目录下 updates 中的日志后重试。'});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')sendEvent({type:'notice',message:'无法读取更新状态，请检查应用数据目录。'});}
  await mcpBridge.load().catch(error=>sendEvent({type:'notice',message:'MCP 桥接未启动：'+(error instanceof Error?error.message:String(error))}));

@@ -40,6 +40,26 @@ test('waiting transfers and commands have separate bounded slots with transfer c
   assert.deepEqual(await Promise.all(requests),Array(16).fill(200));
 });
 
+test('Codex diagnostics reflect only the last reporting adapter and expose no file paths',async t=>{
+  const base=path.resolve('../.build');await fs.mkdir(base,{recursive:true});const root=await fs.mkdtemp(path.join(base,'codex-version-'));
+  const script=path.resolve('src/main/mcp-stdio.ts'),file=path.join(root,'mcp-bridge.json');
+  const bridge=new McpBridge(root,{command:process.execPath,args:[script,file],env:{}},async()=>[],async()=>{});
+  const client=new Client({name:'codex-mcp-client',version:'1.0.0'});
+  const transport=new StdioClientTransport({command:process.execPath,args:['--import','tsx',script,file],stderr:'pipe'});
+  t.after(async()=>{await client.close();await bridge.stop();await fs.rm(root,{recursive:true,force:true});});
+  await bridge.setEnabled(true);
+  await callBridge(file,'bridge_status',{},new AbortController().signal);
+  assert.equal(bridge.lastCodex,undefined);
+  await client.connect(transport);
+  assert.notEqual((await client.callTool({name:'list_sessions',arguments:{}})).isError,true);
+  const observed=()=>bridge.lastCodex;
+  assert.equal(observed()?.version,require('../package.json').version);
+  assert.equal(observed()?.pathMatch,true);assert(!JSON.stringify(observed()).includes('codex-version-'));
+  await callBridge(file,'bridge_status',{},new AbortController().signal,{version:'1.0.0',paths:'0'.repeat(64)});
+  assert.equal(observed()?.version,'1.0.0');assert.equal(observed()?.pathMatch,false);
+  await bridge.setEnabled(false);assert.equal(observed(),undefined);
+});
+
 test('bridge_status distinguishes matching, mismatched and legacy bridges without masking failures',async t=>{
   const base=path.resolve('test-output');await fs.mkdir(base,{recursive:true});const root=await fs.mkdtemp(path.join(base,'mcp-status-'));
   const bridge=new McpBridge(root,{command:process.execPath,args:[],env:{}},async()=>assert.fail('diagnostics must not reach SSH'),async()=>{});

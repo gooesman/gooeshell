@@ -20,10 +20,15 @@ for(const race of ['preparing','cleaning',''])test(race?'Electron update handles
  if(race){
   await fs.mkdir(path.join(source,'resources'),{recursive:true});
   await fs.copyFile(path.join(process.env.SystemRoot!,'System32','findstr.exe'),path.join(source,'GooeShell.exe'));
- }else await fs.cp(application,source,{recursive:true});
+ }else{
+  await fs.writeFile(path.join(application,'BUILD.txt'),'a'.repeat(40));
+  await fs.cp(application,source,{recursive:true});
+  await fs.writeFile(path.join(source,'BUILD.txt'),'b'.repeat(40));
+ }
  await fs.writeFile(path.join(appSource,'fixture.txt'),'updated-fixture');
  execFileSync(process.execPath,[path.resolve('node_modules/@electron/asar/bin/asar.js'),'pack',appSource,path.join(source,'resources','app.asar')],{windowsHide:true});
  const expected=await fs.readFile(path.join(source,'resources','app.asar'));
+ const original=await fs.readFile(path.join(application,'resources','app.asar'));
  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command','Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:GOOESHELL_FIXTURE,$env:GOOESHELL_ZIP,[IO.Compression.CompressionLevel]::Fastest,$false)'],{windowsHide:true,env:{...process.env,GOOESHELL_FIXTURE:source,GOOESHELL_ZIP:path.join(root,'fixture.zip')}});
  const env={...process.env,GOOESHELL_UPDATE_FIXTURE:root,GOOESHELL_UPDATE_MAIN:path.resolve('dist-main/main/main.js'),GOOESHELL_UPDATE_RACE:race};delete env.ELECTRON_RUN_AS_NODE;delete env.GOOESHELL_DEV_URL;
  const app=spawn(path.join(application,'GooeShell.exe'),[],{windowsHide:true,env,stdio:['ignore','ignore','pipe']});let errors='';app.stderr.on('data',chunk=>errors+=chunk);
@@ -42,7 +47,8 @@ for(const race of ['preparing','cleaning',''])test(race?'Electron update handles
  const logName=(await fs.readdir(updates)).find(name=>name.endsWith('.log'));
  assert(logName);
  for(let i=0;i<300;i++){
-  if((await fs.readFile(path.join(updates,logName),'utf8')).includes('Update startup confirmed.'))break;
+  const error=await fs.readFile(path.join(root,'error.txt'),'utf8').catch(()=>'');assert(!error,error);
+  if((await fs.readFile(path.join(updates,logName),'utf8')).includes('Update startup confirmed.')&&await fs.stat(path.join(root,'new-window-loaded')).catch(()=>false))break;
   await new Promise(resolve=>setTimeout(resolve,100));
  }
  const result=await fs.readFile(path.join(application,'resources','app.asar')).catch(()=>Buffer.alloc(0));
@@ -52,6 +58,20 @@ for(const race of ['preparing','cleaning',''])test(race?'Electron update handles
  assert.match(logs.join('\n'),/Update startup confirmed/);
  assert.equal(await fs.readFile(path.join(root,'new-window-loaded'),'utf8'),'9.9.9');
  assert(!updateFiles.some(name=>name.endsWith('.ready')||name==='last-error.txt'));
+ assert.equal(updateFiles.filter(name=>name.endsWith('.installed.json')).length,1);
+ assert(!updateFiles.some(name=>name.endsWith('.pending.json')));
  const backups=(await fs.readdir(root)).filter(name=>name.startsWith('.gooeshell-previous-'));
  assert.equal(backups.length,1);assert((await fs.stat(path.join(root,backups[0],'GooeShell.exe'))).size>1000000);
+ await fs.writeFile(path.join(root,'data','user-marker'),'keep');
+ await fs.writeFile(path.join(root,'try-rollback'),'yes');
+ for(let i=0;i<400;i++){
+  const error=await fs.readFile(path.join(root,'error.txt'),'utf8').catch(()=>'');assert(!error,error);
+  const records=await fs.readdir(updates);
+  if(records.filter(name=>name.endsWith('.installed.json')).length===2&&await fs.stat(path.join(root,'rolled-back')).catch(()=>false))break;
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ assert.equal(await fs.readFile(path.join(root,'rolled-back'),'utf8'),'1.4.1');
+ assert.deepEqual(await fs.readFile(path.join(application,'resources','app.asar')),original);
+ assert.equal(await fs.readFile(path.join(root,'data','user-marker'),'utf8'),'keep');
+ assert.equal((await fs.readdir(updates)).filter(name=>name.endsWith('.installed.json')).length,2);
 });

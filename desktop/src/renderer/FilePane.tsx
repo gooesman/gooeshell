@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Crosshair, FileCode2, FileText, Folder, FolderOpen, Link2, RefreshCw, Upload } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Star, ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Crosshair, FileCode2, FileText, Folder, FolderOpen, Link2, RefreshCw, Upload } from 'lucide-react';
+import type { DirectoryTrail } from './file-navigation';
 import { parentPath } from '../shared/file-paths';
 import { sortFiles, type FileSortDirection, type FileSortKey } from '../shared/file-sort';
 import type { FileEntry, FileListing } from '../shared/types';
@@ -7,7 +8,8 @@ import type { FileEntry, FileListing } from '../shared/types';
 type Side = 'local' | 'remote';
 type FilePaneProps = {
   side: Side; sessionId?: string; listing: FileListing; loading: boolean; error: string; selected: string[]; connected: boolean;
-  load: (path: string) => void; select: (entries: string[]) => void; context: (event: React.MouseEvent, entry?: FileEntry) => void;
+  trail?: DirectoryTrail; favorites?: () => void;
+  load: (path: string, index?: number) => void; select: (entries: string[]) => void; context: (event: React.MouseEvent, entry?: FileEntry) => void;
   open: (entry: FileEntry) => void; drop: (event: React.DragEvent) => void; chooseFolder?: () => void; chooseUpload?: () => void;
   following?: boolean; toggleFollow?: () => void; followStatus?: string; refresh: () => void;
   unavailableMessage?: string;
@@ -55,7 +57,7 @@ const FileRows = memo(function FileRows({ rows, start, end, selected, side, sess
   </tbody>;
 });
 
-export default function FilePane({ side, sessionId, listing, loading, error, selected, connected, load, select, context, open, drop, chooseFolder, chooseUpload, following, toggleFollow, followStatus, refresh, unavailableMessage }: FilePaneProps) {
+export default function FilePane({ side, sessionId, trail, favorites, listing, loading, error, selected, connected, load, select, context, open, drop, chooseFolder, chooseUpload, following, toggleFollow, followStatus, refresh, unavailableMessage }: FilePaneProps) {
   const [collapsed, setCollapsed] = useState(side === 'local'); const paneName = side === 'local' ? '本地' : '远程';
   const [sort, setSort] = useState<{ key: FileSortKey; direction: FileSortDirection }>({ key: 'name', direction: 'ascending' });
   const [path, setPath] = useState(listing.path), [dragging, setDragging] = useState(false);
@@ -114,6 +116,11 @@ export default function FilePane({ side, sessionId, listing, loading, error, sel
     <button type="button" className="file-pane-collapsed-control" title={`展开${paneName}文件栏`} aria-label={`展开${paneName}文件栏`} aria-expanded="false" onClick={() => setCollapsed(false)}>{side === 'local' ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}<span>{paneName}</span><span className="pane-collapsed-count">{`${listing.entries.length} 项`}</span></button>
     <div className="file-pane-toolbar">
       <span className={`pane-label ${side === 'remote' ? 'remote' : ''}`}>{side === 'local' ? '▱ 本地' : '▤ 远程'}</span>
+      {favorites && <>
+        <PaneButton title="后退" disabled={!connected || loading || !trail?.index} onClick={() => trail && load(trail.paths[trail.index - 1], trail.index - 1)}><ArrowLeft size={15}/></PaneButton>
+        <PaneButton title="前进" disabled={!connected || loading || !trail || trail.index >= trail.paths.length - 1} onClick={() => trail && load(trail.paths[trail.index + 1], trail.index + 1)}><ArrowRight size={15}/></PaneButton>
+        <PaneButton title="常用目录" disabled={!connected || loading} onClick={favorites}><Star size={14}/></PaneButton>
+      </>}
       <PaneButton title="上一级目录" disabled={!connected || loading} onClick={() => load(parentPath(listing.path, side))}><ArrowUp size={15} strokeWidth={1.7} /></PaneButton>
       <form style={{ display: 'flex', flex: 1, minWidth: 0 }} onSubmit={event => { event.preventDefault(); if (path.trim()) load(path.trim()); }}><input aria-label={side === 'local' ? '本地目录路径' : '远程目录路径'} className="path-input" value={path} onChange={event => setPath(event.target.value)} disabled={!connected} spellCheck={false} placeholder={side === 'remote' ? '连接服务器后浏览文件' : '本地文件路径'} /></form>
       <PaneButton title="刷新目录" disabled={!connected || loading} onClick={refresh}><RefreshCw size={15} strokeWidth={1.7} /></PaneButton>

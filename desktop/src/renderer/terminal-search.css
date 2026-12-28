@@ -1,0 +1,43 @@
+.terminal-tab[data-tab-color] {
+  box-shadow: inset 0 -3px var(--tab-color);
+  background: color-mix(in srgb, var(--tab-color) 10%, var(--surface));
+}
+.terminal-tab.active[data-tab-color] {
+  background: color-mix(in srgb, var(--tab-color) 19%, var(--surface-selected));
+  border-color: color-mix(in srgb, var(--tab-color) 60%, var(--border));
+}
+.context-menu .tab-colors {
+  display: flex; align-items: center; justify-content: space-between;
+  border-top: 1px solid var(--border); margin-top: 4px; padding: 7px 6px 2px;
+}
+.context-menu .tab-colors button {
+  width: auto; padding: 4px 7px; justify-content: center;
+}
+.context-menu .tab-colors button[role=menuitemradio] {
+  width: 20px; height: 20px; padding: 0; border-radius: 50%; color: white;
+}
+.tab-colors button[role=menuitemradio]:hover { outline: 2px solid var(--border-strong); outline-offset: 2px; }
+.terminal-search-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.terminal-search-field {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 8px; color: var(--text-muted);
+}
+.terminal-search-field:focus-within { border-color: var(--text-muted); }
+.terminal-search-field textarea {
+  border: none; outline: none; resize: none; background: transparent; color: var(--text);
+  width: 100%; padding: 0; font: 13px/1.45 var(--mono);
+}
+.terminal-search-summary { color: var(--text-muted); font-size: 12px; }
+.terminal-search-results { min-height: 0; max-height: min(50vh, 460px); overflow: auto; }
+.terminal-search-results h3 {
+  display: flex; justify-content: space-between; font-weight: 500; font-size: 12px;
+  margin: 0; padding: 10px; background: var(--surface-raised); overflow-wrap: anywhere;
+}
+.terminal-search-results h3 span,.terminal-search-hit > span { flex: none; color: var(--text-muted); }
+.terminal-search-hit {
+  display: flex; align-items: baseline; gap: 12px; padding: 8px 10px;
+  width: 100%; text-align: left; border-radius: 6px; font: 12px/1.6 var(--mono);
+}
+.terminal-search-hit:hover,.terminal-search-hit:focus-visible { background: var(--surface-selected); }
+.terminal-search-hit code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.terminal-search-hit mark { background: #f6cd6e; color: #382400; }

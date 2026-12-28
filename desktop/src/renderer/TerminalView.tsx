@@ -10,6 +10,7 @@ import {terminalTheme,terminalBackground} from './terminal-theme';
 import {terminalFontFamily,terminalFontLoads} from '../shared/fonts';
 import {loadFontCatalog,acquireTerminalFont,type TerminalFontBundle} from './terminal-font-bundle';
 import {scopedTerminalFontFamily} from './terminal-font-scope';
+import type {TerminalSearchTarget} from './terminal-scrollback';
 import {decodeTerminalBytes} from './terminal-output';
 import {TerminalCommandMarks} from './terminal-command-marks';
 import './terminal-command-marks.css';
@@ -31,7 +32,7 @@ export function mouseChord(e:MouseEvent){
  if(!key)return'';
  return[e.ctrlKey?'Ctrl':'',e.altKey?'Alt':'',e.shiftKey?'Shift':'',e.metaKey?'Meta':'',key].filter(Boolean).join('+');
 }
-export default function TerminalView({session,settings,active,onFontSizeChange,disconnected=false,reconnecting=false,reconnectError='',onReconnect,onCancelReconnect,onSudoPassword,onCommandSender}:{session:SessionInfo;settings:AppSettings;active:boolean;onFontSizeChange?:(size:number)=>void;disconnected?:boolean;reconnecting?:boolean;reconnectError?:string;onReconnect?:()=>void;onCancelReconnect?:()=>void;onSudoPassword?:()=>void;onCommandSender?:(sessionId:string,sender:TerminalCommandSender|null)=>void}){
+export default function TerminalView({session,settings,active,onFontSizeChange,disconnected=false,reconnecting=false,reconnectError='',onReconnect,onCancelReconnect,onSudoPassword,onCommandSender,onSearchTarget,onSearchAll}:{session:SessionInfo;settings:AppSettings;active:boolean;onFontSizeChange?:(size:number)=>void;disconnected?:boolean;reconnecting?:boolean;reconnectError?:string;onReconnect?:()=>void;onCancelReconnect?:()=>void;onSudoPassword?:()=>void;onSearchTarget?:(tabId:string,target:TerminalSearchTarget|null)=>void;onSearchAll?:(query:string)=>void;onCommandSender?:(sessionId:string,sender:TerminalCommandSender|null)=>void}){
  const host=useRef<HTMLDivElement>(null);const term=useRef<Terminal|null>(null);const requestFit=useRef<(()=>void)|null>(null);const search=useRef<SearchAddon|null>(null);const current=useRef(settings);const fontCallback=useRef(onFontSizeChange);
  const [searchOpen,setSearchOpen]=useState(false);const [query,setQuery]=useState('');const [background,setBackground]=useState('');const [fontWarning,setFontWarning]=useState('');const activeFont=useRef<TerminalFontBundle|null>(null);
  const [closedEvent,setClosedEvent]=useState<{id:string;message:string}|null>(null);
@@ -43,6 +44,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
  const local=isLocalSession(session);
  const fontScope=useRef('');if(!fontScope.current)fontScope.current=crypto.randomUUID();
  const visible=useRef(active);visible.current=active;
+ const locatingHit=useRef(false);
  const commandMarks=useRef<TerminalCommandMarks|null>(null);
  current.current=settings;fontCallback.current=onFontSizeChange;
  useEffect(()=>{
@@ -101,7 +103,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
    if(event.type==='terminal'&&event.sessionId===transport.current){if(outputTransport!==event.sessionId){marks.resetSession();outputTransport=event.sessionId;}terminal.write(decodeTerminalBytes(event.data),()=>api.terminalAck(event.sessionId,event.bytes));}
    if(event.type==='sessionClosed'&&event.sessionId===transport.current){online.current=false;paste.cancel();marks.resetSession();setClosedEvent({id:event.sessionId,message:event.message});terminal.write(disconnectedModes+`\r\n\x1b[90m[${local?'本地进程已退出':'连接已断开'}]\x1b[0m\r\n`);}
   });
-  const selection=terminal.onSelectionChange(()=>{if(current.current.copyOnSelect&&terminal.hasSelection())void api.writeClipboard(terminal.getSelection());});
+  const selection=terminal.onSelectionChange(()=>{if(!locatingHit.current&&current.current.copyOnSelect&&terminal.hasSelection())void api.writeClipboard(terminal.getSelection());});
   const perform=(chord:string)=>{
    const keys=current.current.shortcuts;
    if(chord&&chord===keys.reconnect&&!online.current&&callbacks.current.onReconnect){callbacks.current.onReconnect();return true;}
@@ -129,6 +131,21 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   element.addEventListener('mousedown',mouse,true);element.addEventListener('contextmenu',context);terminal.focus();
   return()=>{disposed=true;cancelAnimationFrame(resizeFrame);remove();input.dispose();binaryInput.dispose();selection.dispose();observer.disconnect();pasteRoot.removeEventListener('keydown',pasteKeyboard,true);element.removeEventListener('paste',nativePaste,true);element.removeEventListener('mousedown',mouse,true);element.removeEventListener('contextmenu',context);pasteController.current=null;marks.dispose();commandMarks.current=null;terminal.dispose();activeFont.current?.release();activeFont.current=null;term.current=null;search.current=null;requestFit.current=null;};
  },[tabId]);
+ useEffect(()=>{
+  const terminal=term.current;if(!terminal||!onSearchTarget)return;
+  onSearchTarget(tabId,{
+   buffer:()=>terminal.buffer.active,
+   show:hit=>{
+    if(!visible.current)return;
+    locatingHit.current=true;
+    try{
+     terminal.select(hit.column,hit.row,(hit.endRow-hit.row)*terminal.cols+hit.endColumn-hit.column);
+     terminal.scrollToLine(Math.max(0,hit.row-Math.floor(terminal.rows/2)));
+    }finally{locatingHit.current=false;}
+   },
+  });
+  return()=>onSearchTarget(tabId,null);
+ },[tabId,onSearchTarget]);
  useEffect(()=>{
   if(displayedTransport.current===session.id)return;
   displayedTransport.current=session.id;
@@ -191,6 +208,6 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   {pasteState&&pasteController.current&&<TerminalPastePanel state={pasteState} controller={pasteController.current} terminal={term.current} connectionName={sessionName(session)} active={active} />}
   {(isDisconnected||reconnecting)&&onReconnect&&<div className="terminal-reconnect" role="status"><div><strong>{local?(reconnecting?'正在重新打开…':'本地进程已退出'):(reconnecting?'正在重新连接…':'连接已断开')}</strong><span>{reconnectError||closedEvent?.message||'原终端内容已保留'}</span></div>{reconnecting?<button className="button secondary small" onClick={onCancelReconnect}>{local?'取消打开':'取消重连'}</button>:<button className="button secondary small" onClick={onReconnect}>{local?'重新打开':'重新连接'}{settings.shortcuts.reconnect&&<kbd>{settings.shortcuts.reconnect.replaceAll('+',' + ')}</kbd>}</button>}</div>}
   {fontWarning&&<div className="terminal-font-warning" role="status">{fontWarning}</div>}
-  {searchOpen&&<div className="terminal-search" style={{position:'absolute',right:20,top:12,display:'flex',gap:6,padding:8,background:'var(--surface-raised)',border:'1px solid var(--border)',borderRadius:10,zIndex:5}}><input autoFocus placeholder="搜索终端输出" value={query} onChange={e=>{setQuery(e.target.value);search.current?.findNext(e.target.value);}} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'){setSearchOpen(false);term.current?.focus();}if(e.key==='Enter')e.shiftKey?search.current?.findPrevious(query):search.current?.findNext(query);}}/><button onClick={()=>search.current?.findPrevious(query)}>↑</button><button onClick={()=>search.current?.findNext(query)}>↓</button><button onClick={()=>{setSearchOpen(false);term.current?.focus();}}>×</button></div>}
+  {searchOpen&&<div className="terminal-search" style={{position:'absolute',right:20,top:12,display:'flex',gap:6,padding:8,background:'var(--surface-raised)',border:'1px solid var(--border)',borderRadius:10,zIndex:5}}><input autoFocus placeholder="搜索终端输出" value={query} onChange={e=>{setQuery(e.target.value);search.current?.findNext(e.target.value);}} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'){setSearchOpen(false);term.current?.focus();}if(e.key==='Enter')e.shiftKey?search.current?.findPrevious(query):search.current?.findNext(query);}}/>{onSearchAll&&<button onClick={()=>{setSearchOpen(false);onSearchAll(query);}}>全部标签</button>}<button onClick={()=>search.current?.findPrevious(query)}>↑</button><button onClick={()=>search.current?.findNext(query)}>↓</button><button onClick={()=>{setSearchOpen(false);term.current?.focus();}}>×</button></div>}
  </div>;
 }

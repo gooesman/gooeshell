@@ -4,14 +4,14 @@ import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import type {UpdateAsset} from '../shared/update';
+import {disk,registerInstallation,stageRollback,validateRoot} from './update-history';
 
 const execute=promisify(execFile);
-export interface WindowsUpdatePlan {current:string;stage:string;backup:string;helper:string}
+export interface WindowsUpdatePlan {current:string;stage:string;backup:string;helper:string;unregistered?:boolean}
 
 // Electron exposes app.asar as a virtual directory. Remove the staged archive as a file.
 function removeStage(stage:string){
- const disk:typeof fs=process.versions.electron?require('original-fs').promises:fs;
- return disk.rm(stage,{recursive:true,force:true,maxRetries:3});
+ return disk.promises.rm(stage,{recursive:true,force:true,maxRetries:3});
 }
 
 // Paths are passed as environment variables, never interpolated into PowerShell.
@@ -106,7 +106,7 @@ echo Process status check failed.
 goto failed
 `;
 
-export async function prepareWindowsUpdate(archive:string,asset:UpdateAsset,exe:string,userData:string):Promise<WindowsUpdatePlan>{
+export async function prepareWindowsUpdate(archive:string,asset:UpdateAsset,exe:string,userData:string,version?:string):Promise<WindowsUpdatePlan>{
  const current=path.dirname(path.resolve(exe));
  if(path.basename(exe).toLowerCase()!=='gooeshell.exe')throw new Error('当前程序不是可更新的 Windows 发行包');
  const hash=createHash('sha256');let size=0;
@@ -116,20 +116,43 @@ export async function prepareWindowsUpdate(archive:string,asset:UpdateAsset,exe:
  try{
   await execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',extractScript],{windowsHide:true,timeout:180000,maxBuffer:1024*1024,env:{...process.env,GOOESHELL_ARCHIVE:path.resolve(archive),GOOESHELL_STAGE:stage}});
   if(!(await fs.stat(path.join(stage,'GooeShell.exe'))).isFile())throw new Error('更新包缺少程序文件');
-  const helpers=path.join(userData,'updates');await fs.mkdir(helpers,{recursive:true});
-  const helper=path.join(helpers,`update-${randomUUID()}.cmd`);await fs.writeFile(helper,helperScript.replaceAll('\n','\r\n'),{flag:'wx'});
-  return{current,stage,backup:path.join(path.dirname(current),'.gooeshell-previous-'+randomUUID()),helper};
+  const target=/^GooeShell-(\d+\.\d+\.\d+)-win-x64\.zip$/.exec(asset.name)?.[1];
+  return await createUpdatePlan(current,stage,userData,version,target);
  }catch(error){await removeStage(stage).catch(()=>{});throw new Error(`准备更新失败：${error instanceof Error?error.message:String(error)}`);}
 }
 
+export async function createUpdatePlan(current:string,stage:string,data:string,from?:string,to?:string,rollback=false):Promise<WindowsUpdatePlan>{
+ const helpers=path.join(data,'updates');await fs.mkdir(helpers,{recursive:true});
+ await validateRoot(current,data);await validateRoot(stage,data);
+ const id=randomUUID(),helper=path.join(helpers,'update-'+id+'.cmd');
+ const plan={current,stage,backup:path.join(path.dirname(current),'.gooeshell-previous-'+id),helper};
+ await fs.writeFile(helper,helperScript.replaceAll('\n','\r\n'),{flag:'wx'});
+ try{
+  if(from&&to)await registerInstallation(plan,data,from,to);
+  return plan;
+ }catch(error){
+  if(!rollback)return {...plan,unregistered:true};
+  await fs.rm(helper,{force:true});throw error;
+ }
+}
+
+export async function prepareWindowsRollback(current:string,data:string,version:string,previous:string){
+ const stage=await stageRollback(current,data,version,previous);
+ try{return await createUpdatePlan(current,stage,data,version,previous,true);}
+ catch(error){await removeStage(stage);throw error;}
+}
+
 export async function discardWindowsUpdate(plan:WindowsUpdatePlan){
- await Promise.all([removeStage(plan.stage),fs.rm(plan.helper,{force:true})]);
+ await Promise.all([removeStage(plan.stage),fs.rm(plan.helper,{force:true}),fs.rm(plan.helper+'.pending.json',{force:true})]);
 }
 
 export async function confirmWindowsUpdate(userData:string){
  const ready=process.env.GOOESHELL_UPDATE_READY;
  delete process.env.GOOESHELL_UPDATE_READY;
- if(ready&&path.dirname(ready)===path.join(userData,'updates')&&/^update-[a-f0-9-]{36}\.cmd\.ready$/.test(path.basename(ready)))await fs.writeFile(ready,'',{flag:'wx'});
+ if(ready&&path.dirname(ready)===path.join(userData,'updates')&&/^update-[a-f0-9-]{36}\.cmd\.ready$/.test(path.basename(ready))){
+  await fs.writeFile(ready,'',{flag:'wx'});
+  return ready.slice(0,-'.ready'.length);
+ }
 }
 
 export function launchWindowsUpdate(plan:WindowsUpdatePlan,pid=process.pid,detached=true,onError?:(error:Error)=>void){

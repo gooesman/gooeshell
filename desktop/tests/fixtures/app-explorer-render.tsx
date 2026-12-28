@@ -76,6 +76,10 @@ api.onEvent = listener => { listeners.add(listener); return () => { listeners.de
 api.disconnect = async sessionId => control.emit({ type: 'sessionClosed', sessionId, message: 'fixture disconnected' });
 api.localList = path => list({ sessionId: '', path, side: 'local' });
 api.remoteList = request => list({ ...request, side: 'remote' });
+api.readTextFile = async request => {
+  calls.push({ method: 'readTextFile', request: { ...request } });
+  return {text: request.side === 'local' ? '第一行\n本机内容' : '第一行\n另一份内容', revision: 'fixture', size: 21, truncated: false, encoding: 'utf8', lineEnding: 'lf', bom: false};
+};
 api.chooseFiles = async options => { await record('chooseFiles', { sessionId: '', path: '', ...options }); return [...control.chosenFiles]; };
 api.externalEdits = async () => [...control.external];
 api.openExternalEditor = async request => {

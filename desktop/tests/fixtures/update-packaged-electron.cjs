@@ -10,7 +10,11 @@ const assetName='GooeShell-9.9.9-win-x64.zip';
 const archive=path.join(dir,'fixture.zip'),download=path.join(dir,assetName);
 const root='https://github.com/gooesman/gooeshell/releases';
 dialog.showSaveDialog=async()=>({canceled:false,filePath:download});
-dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});
+let warned=false;
+dialog.showMessageBox=async(_win,options)=>{
+ if(options.title==='无法登记回退版本')warned=options.defaultId===0&&options.cancelId===0&&options.message.includes('无法在应用内回退');
+ return {response:1,checkboxChecked:false};
+};
 let cancelled=false;
 dialog.showMessageBoxSync=(_win,options)=>{cancelled=options.title==='未保存的修改';return 0;};
 let window;
@@ -18,7 +22,27 @@ const evalJs=code=>window.webContents.executeJavaScript(code);
 const call=(method,...args)=>evalJs(`window.gooeshell[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
 async function run(){
  if(updated){
+  let status;
+  for(let i=0;i<100;i++){
+   status=await call('maintenanceStatus');if(status.previous)break;
+   await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  if(status.previous!=='1.4.1')throw new Error('Previous version not registered: '+JSON.stringify(status));
+  let prompted=false;
+  dialog.showMessageBox=async(_win,options)=>{
+   prompted=options.title==='回退版本'&&options.message.includes('1.4.1')&&options.defaultId===0;
+   return {response:0,checkboxChecked:false};
+  };
+  if(await call('rollbackUpdate')||!prompted)throw new Error('Expected cancelled rollback confirmation');
   await fs.writeFile(path.join(dir,'new-window-loaded'),app.getVersion());
+  for(let i=0;i<300&&!existsSync(path.join(dir,'try-rollback'));i++)await new Promise(resolve=>setTimeout(resolve,100));
+  if(!existsSync(path.join(dir,'try-rollback')))throw new Error('Fixture did not confirm update checks');
+  dialog.showMessageBox=async(_win,options)=>({response:options.title==='回退版本'?1:0,checkboxChecked:false});
+  if(!await call('rollbackUpdate'))throw new Error('Rollback not started');
+  return;
+ }
+ if(existsSync(path.join(dir,'try-rollback'))){
+  await fs.writeFile(path.join(dir,'rolled-back'),app.getVersion());
   setTimeout(()=>app.quit(),500);
   return;
  }
@@ -51,6 +75,7 @@ async function run(){
   };
  }
  await call('installUpdate');
+ if(Boolean(race)!==warned)throw new Error('Unexpected rollback registration warning state');
  if(!cancelled)throw new Error('Expected unsaved editor confirmation');
  if(race){await call('editorState',{dirty:false,busy:false});app.quit();return;}
  for(let i=0;i<300;i++){

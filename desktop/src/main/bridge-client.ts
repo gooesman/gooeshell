@@ -1,14 +1,21 @@
 import {promises as fs} from 'node:fs';
+import {createHash} from 'node:crypto';
+import path from 'node:path';
 import {packageVersion,parseMcpCall} from './mcp-tools';
 
+export function adapterPaths(exe:string,script:string,file:string){
+  const paths=[exe,script,file].map(item=>process.platform==='win32'?path.resolve(item).toLowerCase():path.resolve(item));
+  return createHash('sha256').update(JSON.stringify(paths)).digest('hex');
+}
+
 /** Shared transport for MCP and CLI. Re-read on every call after a GUI restart. */
-export async function callBridge(file:string,name:string,args:unknown,signal:AbortSignal):Promise<unknown>{
+export async function callBridge(file:string,name:string,args:unknown,signal:AbortSignal,codex?:{version:string;paths:string}):Promise<unknown>{
   const call=parseMcpCall(name,args);
   let descriptor:any;
   try{descriptor=JSON.parse(await fs.readFile(file,'utf8'));}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')throw new Error('请先打开 GooeShell 并启用 MCP 桥接');throw error;}
   if(descriptor.enabled!==true||!Number.isInteger(descriptor.port)||descriptor.port<1||descriptor.port>65535||!/^[a-f0-9]{64}$/.test(descriptor.token))throw new Error('请先打开 GooeShell 并启用 MCP 桥接');
-  const response=await fetch(`http://127.0.0.1:${descriptor.port}/call`,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+descriptor.token},body:JSON.stringify({tool:call.name,arguments:call.args}),signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])}).catch(error=>{
+  const response=await fetch(`http://127.0.0.1:${descriptor.port}/call`,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+descriptor.token},body:JSON.stringify({tool:call.name,arguments:call.args,codex}),signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])}).catch(error=>{
     if(error instanceof TypeError&&error.message==='fetch failed'){
       const code=(error.cause as NodeJS.ErrnoException|undefined)?.code;
       let reason='当前客户端无法访问这个端口';

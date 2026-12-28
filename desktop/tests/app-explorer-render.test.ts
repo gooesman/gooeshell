@@ -27,6 +27,7 @@ test('App explorer manages files with explicit targets and independent terminal 
   assert.equal(result.checks.transferFiltersAndAiTarget,true);
   assert.equal(result.checks.transferOriginsAndNames,true);
   assert.equal(result.checks.revealCompletedDownloads,true);
+  assert.equal(result.checks.directoryComparison,true);
   assert.equal(result.checks.perTransferControls,true);
   assert.equal(result.checks.compactLightTransfers,true);
   assert.equal(result.checks.directoryTrackingRecoversAfterForegroundPermission,true);

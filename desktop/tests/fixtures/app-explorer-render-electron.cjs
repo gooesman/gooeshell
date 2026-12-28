@@ -103,6 +103,26 @@ async function run() {
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(pane('remote') + ' .file-pane-toolbar [aria-label="跟随终端目录"]')}).length`), 1);
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(pane('local') + ' [aria-label="跟随终端目录"]')}).length`), 0);
   result.checks.minimalFileControlsKeepFollow = true;
+  phase = 'directory history, favorites and read-only comparison';
+  await click('常用目录', pane('remote'));
+  await click('收藏当前目录', '.directory-favorites');
+  await click('关闭', '.modal-header'); await noDialog();
+  await click('上一级目录', pane('remote')); await pathIs('/home');
+  await click('后退', pane('remote')); await pathIs('/home/a');
+  await click('前进', pane('remote')); await pathIs('/home');
+  await click('常用目录', pane('remote')); await click('/home/a', '.directory-favorites'); await pathIs('/home/a');
+  await click('常用目录', pane('remote')); await click('移除收藏', '.directory-favorites'); await click('关闭', '.modal-header'); await noDialog();
+  await click('展开本地文件栏');
+  await mouse(row('C:\\Fixture\\alpha.txt', 'local'));
+  await mouse(row('/home/a/alpha.txt'));
+  await click('比较文件', '#file-manager');
+  await until(() => evaluate('document.querySelector(".compare-line")?.textContent.includes("另一份内容")'), 'file diff');
+  assert.equal(await evaluate('document.querySelectorAll(".compare-line").length'), 1);
+  assert.match(await evaluate('document.querySelector(".compare-line").textContent'), /本机内容/);
+  await click('关闭', '.modal-header'); await noDialog();
+  result.checks.directoryComparison = true;
+  await blankClick('local'); await click('收起本地文件栏');
+  phase = 'column sorting and direction arrows';
   await mouse(row('/home/a/alpha.txt'));
   for (const label of ['名称', '大小', '权限', '修改时间']) {
     const ascending = label === '名称' ? ['alpha.txt', 'beta.txt'] : ['beta.txt', 'alpha.txt'];
