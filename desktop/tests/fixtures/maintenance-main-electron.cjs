@@ -118,7 +118,8 @@ async function run(){
  await fill('#backup-export-password','fixture-passphrase');await fill('#backup-export-confirm','fixture-passphrase');await click('导出配置');
  await until('document.body.innerText.includes("加密备份已导出")');
  await call('saveSettings',{...original,fontSize:27,externalEditorPath:'test-editor'});
- await click('选择备份文件');await fill('#backup-import-password','fixture-passphrase');await click('验证并预览');
+ await click('选择备份文件');await until('Boolean(document.querySelector("#backup-import-password"))');
+ await fill('#backup-import-password','fixture-passphrase');await click('验证并预览');
  await scopeClick('恢复范围','label','快捷键与鼠标');await until('document.body.innerText.includes("将替换本机设置：快捷键与鼠标")');
  await click('合并导入');await until('document.body.innerText.includes("导入完成：1 类设置")');
  const next=(await call('initial')).settings;
