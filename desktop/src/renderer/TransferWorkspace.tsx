@@ -111,7 +111,7 @@ function TransferRow({ transfer, cancel, retry, context, busy, selected, select 
 type Props = TransferActions & {
   transfers: TransferInfo[];
   busyIds: string[];
-  clearFinished: (ids?: Set<string>) => void;
+  clearFinished: (ids: Set<string>) => void;
   keepDownloads: boolean;
   toggleHistory: () => void;
   paused: boolean;
@@ -129,16 +129,18 @@ export default function TransferWorkspace({ transfers, busyIds, clearFinished, o
   const search = query.trim().toLowerCase();
   const list = useRef<HTMLDivElement>(null);
   const focused = useRef<Props['focusRequest']>(undefined);
-  const counts = { all: transfers.length, active: 0, completed: 0, failed: 0, cancelled: 0 };
+  const counts = { all: 0, active: 0, completed: 0, failed: 0, cancelled: 0 };
   const visible = transfers.filter(transfer => {
     if (origin && (transfer.origin ?? 'manual') !== origin) return false;
     if (search && ![transfer.name, transfer.sourceName, transfer.destinationName, transfer.source, transfer.destination].some(text => text?.toLowerCase().includes(search))) return false;
     const state = transfer.state;
     const group = state === 'completed' || state === 'failed' || state === 'cancelled' ? state : 'active';
+    counts.all++;
     counts[group]++;
     return filter === 'all' || group === filter;
   });
   const chosen = visible.filter(t => selected.has(t.id) && !activeTransferStates.includes(t.state));
+  const clearable = visible.filter(t => t.state === 'completed' || t.state === 'cancelled');
   const failed = (chosen.length ? chosen : visible).filter(t => t.state === 'failed' && !busyIds.includes(t.id));
   const active = transfers.filter(t => activeTransferStates.includes(t.state));
   const queued = active.filter(t => t.state === 'queued').length;
@@ -171,8 +173,8 @@ export default function TransferWorkspace({ transfers, busyIds, clearFinished, o
       {chosen.length ? <button type="button" className="transfer-clear" onClick={() => {
         clearFinished(new Set(chosen.map(t => t.id))); resetSelection();
       }}><Trash2 size={14}/>删除记录 ({chosen.length})</button> :
-        <button type="button" className="transfer-clear" disabled={!transfers.some(t => t.state === 'completed' || t.state === 'cancelled')}
-          aria-label="清除已完成和已取消的记录" title="清除所有已完成和已取消的记录" onClick={() => clearFinished()}>
+        <button type="button" className="transfer-clear" disabled={!clearable.length}
+          aria-label="清除已完成和已取消的记录" title="只清除当前列表中已完成和已取消的记录" onClick={() => clearFinished(new Set(clearable.map(t => t.id)))}>
           <Trash2 size={14} /><span>清除已完成和已取消</span>
         </button>}
       <button type="button" className="icon-button" aria-label="关闭传输管理" title="关闭传输管理" onClick={onClose}><X size={16} /></button>

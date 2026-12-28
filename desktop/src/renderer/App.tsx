@@ -161,8 +161,8 @@ export default function App() {
     } catch (error) { notify(`无法${remove ? '删除' : '停止'}传输任务：${errorText(error)}`, true); }
     finally { transferActionLocks.current.delete(id); setBusyTransfers(previous => previous.filter(value => value !== id)); }
   };
-  const clearFinishedTransfers = (ids?: Set<string>) => {
-    const finished = new Set(transfersRef.current.filter(t => ids ? ids.has(t.id) && !activeTransferStates.includes(t.state) : ['completed', 'cancelled'].includes(t.state)).map(t => t.id));
+  const clearFinishedTransfers = (ids: Set<string>) => {
+    const finished = new Set(transfersRef.current.filter(t => ids.has(t.id) && !activeTransferStates.includes(t.state)).map(t => t.id));
     for (const id of finished) { deletedTransfers.current.add(id); transferRequests.current.delete(id); }
     setTransfers(previous => previous.filter(transfer => !finished.has(transfer.id)));
     setTransferMenu(previous => previous && finished.has(previous.id) ? null : previous);
@@ -375,8 +375,13 @@ export default function App() {
     return () => { window.removeEventListener('mousedown', outside); window.removeEventListener('blur', dismiss); window.removeEventListener('resize', dismiss); window.removeEventListener('keydown', keyboard); };
   }, [connectionMenu]);
 
-  useEffect(() => { if (terminalHeaderVisible) return; const frame = requestAnimationFrame(() => { terminalRegion.current?.querySelector<HTMLTextAreaElement>('[data-terminal-session][data-active="true"] .xterm-helper-textarea')?.focus({ preventScroll: true }); }); return () => cancelAnimationFrame(frame); }, [terminalHeaderVisible]);
-  useEffect(() => { if (filesVisible) return; setContext(null); const frame = requestAnimationFrame(() => { const activeWrapper = terminalRegion.current?.querySelector<HTMLElement>('[data-terminal-session][data-active="true"]'); activeWrapper?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.focus({ preventScroll: true }); }); return () => cancelAnimationFrame(frame); }, [filesVisible, activeId]);
+  const focusActiveTerminal = useCallback(() => {
+    const wrapper = terminalRegion.current?.querySelector<HTMLElement>('[data-terminal-session][data-active="true"]');
+    if (!wrapper || wrapper.querySelector('.terminal-paste-dialog')?.contains(document.activeElement)) return;
+    wrapper.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => { if (terminalHeaderVisible) return; const frame = requestAnimationFrame(focusActiveTerminal); return () => cancelAnimationFrame(frame); }, [terminalHeaderVisible, focusActiveTerminal]);
+  useEffect(() => { if (filesVisible) return; setContext(null); const frame = requestAnimationFrame(focusActiveTerminal); return () => cancelAnimationFrame(frame); }, [filesVisible, activeId, focusActiveTerminal]);
   const connect = async (profile: HostProfile, credentials: CredentialUpdate, favorite: boolean) => {
     const targetTabId = connection?.tabId;
     connectionCancelled.current = false;

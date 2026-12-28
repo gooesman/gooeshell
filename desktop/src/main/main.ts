@@ -39,6 +39,7 @@ let mcpBridge:McpBridge|undefined;
 let externalEditor:ExternalEditorService;
 let latestUpdate:UpdateRelease|undefined;let updateDownload:AbortController|undefined;
 let downloadedUpdate:{file:string;asset:UpdateAsset}|undefined;let pendingUpdate:WindowsUpdatePlan|undefined;let updatePreparing=false;
+let updateCleanup=Promise.resolve();
 let selectedBackup:string|undefined;let backupPreview:PortableConfig|undefined;
 let backupTimer:ReturnType<typeof setTimeout>|undefined;
 function clearBackupPreview(){selectedBackup=undefined;backupPreview=undefined;if(backupTimer)clearTimeout(backupTimer);backupTimer=undefined;}
@@ -121,7 +122,7 @@ function confirmEditorClose():boolean{
  if(editorState.busy){dialog.showMessageBoxSync(win,{type:'info',title:'文件操作尚未完成',message:'请等待文件操作完成后再关闭。',buttons:['继续等待']});return false;}
  return dialog.showMessageBoxSync(win,{type:'question',title:'未保存的修改',message:'编辑器中有未保存的修改。',detail:'关闭后将丢弃这些修改。可以返回编辑器保存，或另存到本地。',buttons:['返回编辑器','放弃修改并关闭'],defaultId:0,cancelId:0,noLink:true})===1;
 }
-function shutdown(){if(shuttingDown)return;shuttingDown=true;const updateError=(error:unknown)=>dialog.showErrorBox('更新未完成',`无法启动更新程序，原版本未被修改。${error instanceof Error?error.message:String(error)}`);if(pendingUpdate)try{launchWindowsUpdate(pendingUpdate,process.pid,true,updateError);}catch(error){updateError(error);}const localStop=localPty?.shutdown()??Promise.resolve();const bridgeStop=mcpBridge?.stop()??Promise.resolve();credentials?.clearMemory();identities?.clearMemory();localKeys?.clear();sessionLoginPasswords.clear();verifiedKeys.clear();sessionProfiles.clear();const deadline=setTimeout(()=>{void worker?.terminate();app.exit(0);},8000);void Promise.allSettled([localStop,bridgeStop,externalEditor?.stop()]).then(async()=>{if(workerAvailable)await remote('shutdown').catch(()=>{});await worker?.terminate();clearTimeout(deadline);app.exit(0);});}
+function shutdown(){if(shuttingDown)return;shuttingDown=true;const updateError=(error:unknown)=>dialog.showErrorBox('更新未完成',`无法启动更新程序，原版本未被修改。${error instanceof Error?error.message:String(error)}`);if(pendingUpdate)try{launchWindowsUpdate(pendingUpdate,process.pid,true,updateError);}catch(error){updateError(error);}const localStop=localPty?.shutdown()??Promise.resolve();const bridgeStop=mcpBridge?.stop()??Promise.resolve();credentials?.clearMemory();identities?.clearMemory();localKeys?.clear();sessionLoginPasswords.clear();verifiedKeys.clear();sessionProfiles.clear();const deadline=setTimeout(()=>{void worker?.terminate();app.exit(0);},8000);void Promise.allSettled([localStop,bridgeStop,externalEditor?.stop(),updateCleanup]).then(async()=>{if(workerAvailable)await remote('shutdown').catch(()=>{});await worker?.terminate();clearTimeout(deadline);app.exit(0);});}
 const pending=new Map<string,{resolve:(v:any)=>void,reject:(e:Error)=>void}>();
 function remote(method:string,...args:unknown[]):Promise<any>{return new Promise((resolve,reject)=>{if(!workerAvailable){reject(new Error('连接服务暂不可用，请重新启动应用。'));return;}const id=randomUUID();pending.set(id,{resolve,reject});try{worker.postMessage({id,method,args});}catch(error){pending.delete(id);reject(error);}});}
 function localPath(value:unknown):string{if(typeof value!=='string'||!value||value.includes('\0'))throw new Error('文件路径无效');return path.resolve(value);}
@@ -178,10 +179,10 @@ if(primaryInstance)app.whenReady().then(async()=>{
  let checkingExternalClose=false,externalCloseApproved=false;
  function cancelPendingUpdate(){
   const plan=pendingUpdate;pendingUpdate=undefined;
-  if(plan)void discardWindowsUpdate(plan).catch(error=>sendEvent({type:'notice',message:'取消更新后无法清理本次临时文件：'+String(error)}));
+  if(plan)updateCleanup=updateCleanup.then(()=>discardWindowsUpdate(plan)).catch(error=>sendEvent({type:'notice',message:'取消更新后无法清理本次临时文件：'+String(error)}));
  }
  win.on('close',event=>{
-  if(checkingExternalClose){event.preventDefault();return;}
+  if(checkingExternalClose||(updatePreparing&&!pendingUpdate)){event.preventDefault();return;}
   if(externalCloseApproved){externalCloseApproved=false;return;}
   discardEditorApproved=false;
   if(editorState.dirty||editorState.busy){if(!confirmEditorClose()){cancelPendingUpdate();event.preventDefault();return;}discardEditorApproved=true;}

@@ -959,18 +959,26 @@ export class SshService {
     this.drainTransfers();
   }
 
-  private pausePoint(job: TransferJob) {
+  private pausePoint(job: TransferJob, sftp: SFTPWrapper) {
     if (!this.transfersPaused || job.abort.signal.aborted) return;
-    job.info.paused = true;
-    job.info.bytesPerSecond = undefined;
-    this.transferEvent(job.info);
-    return new Promise<void>(resolve => {
-      job.resume = () => {
+    // While paused there may be no pending SFTP operation to report a lost connection.
+    return new Promise<void>((resolve, reject) => {
+      const resume = () => {
+        sftp.removeListener('end', resume);
+        sftp.removeListener('close', resume);
         job.resume = undefined;
         job.info.paused = false;
+        if (isSftpClosed(sftp)) return reject(new Error('文件连接已断开，未完成的 .gooeshell.part 文件已保留'));
         this.transferEvent(job.info);
         resolve();
       };
+      if (isSftpClosed(sftp)) return resume();
+      job.resume = resume;
+      sftp.once('end', resume);
+      sftp.once('close', resume);
+      job.info.paused = true;
+      job.info.bytesPerSecond = undefined;
+      this.transferEvent(job.info);
     });
   }
 
@@ -1007,7 +1015,7 @@ export class SshService {
         if (request.mode === 'archive') {
           await performArchiveTransfer(job.client, sftp, request, info, job.abort.signal, emit,
             targetEndpoint(session), message => this.emit({ type: 'notice', message }));
-        } else await performSftpTransfer(sftp, request, info, job.abort.signal, emit, targetEndpoint(session), createTransferHash(sftp, job.client), () => this.pausePoint(job));
+        } else await performSftpTransfer(sftp, request, info, job.abort.signal, emit, targetEndpoint(session), createTransferHash(sftp, job.client), () => this.pausePoint(job, sftp));
         info.state = 'completed';
       } catch (error) {
         info.state = job.abort.signal.aborted ? 'cancelled' : 'failed';

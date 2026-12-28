@@ -20,7 +20,9 @@ test('bridge commands reuse SSH authentication, isolate foreground input and bou
         lastCommand=info.command;lastInput='';const stream=accept();stream.on('data',bytes=>lastInput+=bytes.toString());
         stream.on('end',()=>{
           if(info.command.includes('HOLD'))return;
-          if(info.command.includes('BULK'))stream.write(Buffer.alloc(100000,65));
+          if(info.command.includes('UTF8_STDERR'))stream.stderr.write('x'.repeat(65531)+'\uFFFD😀');
+          else if(info.command.includes('UTF8_LIMIT'))stream.write('x'.repeat(65535)+'中');
+          else if(info.command.includes('BULK'))stream.write(Buffer.alloc(100000,65));
           else{stream.write('中文 output\n');stream.stderr.write('stderr\n');}
           stream.exit(7);stream.end();
         });
@@ -44,6 +46,10 @@ test('bridge commands reuse SSH authentication, isolate foreground input and bou
   assert.equal(sudo.exitCode,7);assert.equal(lastInput,'isolated-sudo-secret\n');assert(!lastCommand.includes('isolated-sudo-secret'));assert.match(lastCommand,/sudo -S -p '' --/);assert.match(lastCommand,/< \/dev\/null/);
   await service.bridgeExec({...request,requestId:'nopass',sudo:true});assert.match(lastCommand,/sudo -n --/);assert.equal(lastInput,'');
   const bulk=await service.bridgeExec({...request,requestId:'bulk',command:'BULK'});assert.equal(Buffer.byteLength(bulk.stdout)+Buffer.byteLength(bulk.stderr),65536);assert.equal(bulk.truncated,true);
+  const cut=await service.bridgeExec({...request,requestId:'cut',command:'UTF8_LIMIT'});
+  assert.equal(cut.truncated,true);assert.equal(cut.stdout.length,65535);assert.equal(cut.stdout.at(-1),'x');
+  const cutError=await service.bridgeExec({...request,requestId:'cut-error',command:'UTF8_STDERR'});
+  assert.equal(cutError.truncated,true);assert.equal(cutError.stderr.slice(-2),'x\uFFFD');
   assert.equal(eventTypes.has('aiOutput'),false,'command output stays on the MCP channel');
   await assert.rejects(service.bridgeExec({...request,requestId:'timeout',command:'HOLD',timeoutMs:100}),/超时/);
   const cancellation=service.bridgeExec({...request,requestId:'cancel',command:'HOLD'});await new Promise(resolve=>setTimeout(resolve,50));service.cancelBridgeExec('cancel');await assert.rejects(cancellation,/取消/);

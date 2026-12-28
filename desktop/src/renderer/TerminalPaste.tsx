@@ -68,7 +68,7 @@ export function TerminalPastePanel({ state, controller, terminal, connectionName
       if (event.target instanceof HTMLElement && dialog?.contains(event.target)) lastFocus.current = event.target;
       else restoreFocus();
     };
-    root?.addEventListener('focusin', focus);
+    root?.addEventListener('focusin', focus, true);
     restoreFocus();
     const keyboard = (event: KeyboardEvent) => {
       if (event.isComposing) return;
@@ -81,7 +81,7 @@ export function TerminalPastePanel({ state, controller, terminal, connectionName
       }
     };
     dialog?.addEventListener('keydown', keyboard);
-    return () => { dialog?.removeEventListener('keydown', keyboard); root?.removeEventListener('focusin', focus); };
+    return () => { dialog?.removeEventListener('keydown', keyboard); root?.removeEventListener('focusin', focus, true); };
   }, [state.mode, active]);
   if (state.mode === 'lines') return <div className="terminal-paste-queue" role="status" data-paste-line={state.index + 1}>
     <div><strong>逐行粘贴 · {state.index + 1} / {state.lines.length}</strong><span>{state.submitted ? '当前行已提交；终端准备好后，按 Ctrl+Enter 填入下一行。' : 'Enter 执行当前行，Ctrl+Enter 填入下一行。Ctrl+C 取消剩余行。'}</span></div>

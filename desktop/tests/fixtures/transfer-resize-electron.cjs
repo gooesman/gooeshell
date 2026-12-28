@@ -119,6 +119,31 @@ async function run() {
   await wait(150);
   result.checks.navigation = await evaluate(`document.querySelector('[aria-label="远程目录路径"]').value === '/home/a/docs'`);
 
+  phase = 'transfer counts and cleanup respect search, origin and status';
+  for (const [id, state] of [['keep', 'cancelled'], ['clear', 'completed'], ['other', 'completed']]) {
+    const item = { ...transfer, id, state, origin: 'mcp', name: id === 'other' ? 'note.txt' : 'log.txt' };
+    await evaluate(`${fixture}.emit({type:'transfer',transfer:${JSON.stringify(item)}})`);
+  }
+  await click('传输管理'); await until(open);
+  await evaluate(`(() => {
+    const origin = document.querySelector('.transfer-tools select');
+    origin.value = 'mcp'; origin.dispatchEvent(new Event('change', {bubbles:true}));
+    const input = document.querySelector('.transfer-search input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'LOG');
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await until('document.querySelectorAll(".transfer-row").length === 2');
+  const counts = await evaluate(`[...document.querySelectorAll('.transfer-filters span')].map(el=>Number(el.textContent))`);
+  await click('已完成');
+  await click('清除已完成和已取消的记录');
+  const disabled = await evaluate(`document.querySelector('button[aria-label="清除已完成和已取消的记录"]').disabled`);
+  await click('关闭传输管理'); await until(closed);
+  await click('传输管理'); await until(open);
+  const kept = await evaluate(`[...document.querySelectorAll('.transfer-row')].map(row => row.dataset.transferId).sort()`);
+  assert.deepEqual({ counts, disabled, kept }, { counts: [2,0,1,0,1], disabled: true, kept: ['background','keep','other'] });
+  await click('关闭传输管理'); await until(closed);
+  result.checks.filteredCleanup = true;
+
   phase = 'a transfer reveal cannot steal focus from a connection dialog';
   await evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.includes('快速连接')).click()`);
   await until('document.querySelector(".connection-manager-dialog input")');

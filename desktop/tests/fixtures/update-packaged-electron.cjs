@@ -27,9 +27,32 @@ async function run(){
  global.fetch=async url=>String(url).includes('api.github.com')?new Response(JSON.stringify({tag_name:'v9.9.9',draft:false,prerelease:false,html_url:root+'/tag/v9.9.9',assets:[asset]})):new Response(payload);
  await call('checkUpdate');await call('downloadUpdate',assetName);
  if(!app.isPackaged)throw new Error('Expected a packaged Electron application');
- await call('editorState',{dirty:true,busy:false});
+ const race=process.env.GOOESHELL_UPDATE_RACE;
+ if(race==='preparing'){
+  const write=fs.writeFile;
+  fs.writeFile=async(file,...args)=>{
+   await write(file,...args);
+   if(typeof file==='string'&&file.endsWith('.cmd')){
+    await write(path.join(dir,'race-started'),race);
+    window.close();
+    await new Promise(resolve=>setTimeout(resolve,750));
+    await call('editorState',{dirty:true,busy:false});
+   }
+  };
+ }else await call('editorState',{dirty:true,busy:false});
+ if(race==='cleaning'){
+  const disk=require('original-fs').promises,remove=disk.rm;
+  disk.rm=async(file,...args)=>{
+   if(path.basename(file).startsWith('.gooeshell-update-')){
+    await fs.writeFile(path.join(dir,'race-started'),race);
+    await new Promise(resolve=>setTimeout(resolve,750));
+   }
+   return remove(file,...args);
+  };
+ }
  await call('installUpdate');
  if(!cancelled)throw new Error('Expected unsaved editor confirmation');
+ if(race){await call('editorState',{dirty:false,busy:false});app.quit();return;}
  for(let i=0;i<300;i++){
   const stages=(await fs.readdir(dir)).filter(name=>name.startsWith('.gooeshell-update-'));
   const helpers=(await fs.readdir(path.join(dir,'data','updates'))).filter(name=>name.endsWith('.cmd'));
@@ -42,4 +65,4 @@ async function run(){
  void call('installUpdate').catch(async error=>{if(!window.isDestroyed()){await fs.writeFile(path.join(dir,'error.txt'),error.stack||String(error));app.exit(1);}});
 }
 app.on('browser-window-created',(_event,created)=>{window=created;window.on('show',()=>window.hide());window.webContents.once('did-finish-load',()=>void run().catch(async error=>{await fs.writeFile(path.join(dir,'error.txt'),error.stack||String(error));app.exit(1);}));});
-require(process.env.GOOESHELL_UPDATE_MAIN);
+try{require(process.env.GOOESHELL_UPDATE_MAIN);}catch(error){console.error(error);app.exit(1);}

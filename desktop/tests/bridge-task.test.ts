@@ -49,7 +49,7 @@ test('task status waits for a real completion code and supports older tmux witho
 
 test('tmux keeps the status and newest output when the capture exceeds 64 KiB',async()=>{
   const request={sessionId:'s',taskId:'a1234567-1234-4123-8123-123456789abc',tailLines:1000};
-  const capture=Buffer.from('GOOESHELL_STATE @1 %2 1 7 7 \n'+'early logging\n'+'x'.repeat(140000)+'\n最后一行\nPane is dead (status 7, Tue Oct 27 2026)\n');
+  const capture=Buffer.from('GOOESHELL_STATE @1 %2 1 7 7 \n'+'early logging\n'+'😀'.repeat(35000)+'!\n最后一行\nPane is dead (status 7, Tue Oct 27 2026)\n');
   for(const size of [capture.length,8191]){
     const client={exec(_command:string,accept:Function){
       const channel=new EventEmitter() as any;channel.stderr=new EventEmitter();
@@ -62,6 +62,7 @@ test('tmux keeps the status and newest output when the capture exceeds 64 KiB',a
     const result=await readBridgeTask(client as any,request,'utf8',new AbortController().signal);
     assert.equal(result.state,'exited');assert.equal(result.exitCode,7);assert.equal(result.truncated,true);
     assert.ok(result.output.endsWith('\n最后一行'));assert.ok(!result.output.includes('early logging'));
+    assert.equal(result.output.slice(0,2),'😀','the first retained character must be complete');
     assert.ok(Buffer.byteLength(result.output)<=65536);
   }
 });

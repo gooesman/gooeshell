@@ -5,8 +5,9 @@ import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import type { SFTPWrapper, Stats } from 'ssh2';
+import type { Client, SFTPWrapper, Stats } from 'ssh2';
 import { performSftpTransfer } from '../src/main/sftp-transfer';
+import { SshService } from '../src/main/ssh-service';
 import type { RemoteTransferHash } from '../src/main/remote-transfer-hash';
 import type { TransferInfo, TransferRequest } from '../src/shared/types';
 
@@ -153,6 +154,44 @@ test('a paused transfer stops between chunks, and resumes in order without losin
     release();
     await running;
     assert.deepEqual(await f.result(), data);
+  }
+});
+
+test('a dropped SFTP channel releases a paused job and its target without resuming the queue', async t => {
+  for (const direction of ['upload', 'download'] as const) {
+    const data = contents(3 * CHUNK), f = await fixture(t, direction, data, contents(CHUNK));
+    let paused = false;
+    const service = new SshService(event => {
+      if (event.type !== 'transfer' || event.transfer.state !== 'transferring') return;
+      if (!event.transfer.paused) service.pauseTransfers(true);
+      else if (!paused) {
+        paused = true;
+        setImmediate(() => f.sftp.emit(direction === 'upload' ? 'end' : 'close'));
+      }
+    }, 'unused');
+    const sessionId = f.request.sessionId;
+    service['sessions'].set(sessionId, { id: sessionId, profile: { host: 'fixture', port: 22 } } as any);
+    service['openClient'] = async () => ({
+      sftp(callback: Callback<SFTPWrapper>) { callback(undefined, f.sftp.wrapper); }, destroy() {},
+    }) as unknown as Client;
+    const id = service.transfer(f.request);
+    const result = await service.waitTransfer({ transferId: id, requestId: 'wait', timeoutMs: 1000 });
+    if (result.timedOut) {
+      service.cancelTransfer(id);
+      await service.waitTransfer({ transferId: id, requestId: 'cleanup', timeoutMs: 1000 });
+    }
+    assert.equal(paused, true);
+    assert.equal(result.state, 'failed');
+    assert.match(result.error!, /断开/);
+    assert.equal(result.paused, false);
+    assert.equal(service['jobs'].size, 0);
+    await f.assertUnpublished();
+    assert.deepEqual(await f.partial(), data.subarray(0, CHUNK));
+    const retry = new MemorySftp(() => f.info.state);
+    retry.nodes.clear();
+    for (const [name, file] of f.sftp.nodes) retry.nodes.set(name, file);
+    await performSftpTransfer(retry.wrapper, f.request, f.info, f.abort.signal, () => {}, '[fixture]:22');
+    assert.deepEqual(direction === 'upload' ? retry.node('/remote/file.bin').bytes : await f.result(), data);
   }
 });
 

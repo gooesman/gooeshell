@@ -304,6 +304,7 @@ async function run() {
   };
   await openPaste('echo return one\necho return two'); await pasteTabRoundTrip();
   result.pasteReturnFocus = await evaluate(`document.activeElement?.outerHTML`);
+  assert.equal(await evaluate(`document.activeElement?.dataset.pasteChoice`), 'all', 'the paste chooser keeps focus when switching back');
   await pasteEnter();
   assert.equal(await evaluate(`Boolean(document.querySelector('.terminal-paste-dialog'))`), false, 'Enter must choose whole paste after switching back to its terminal');
   assert.deepEqual(await evaluate(`window.fixturePasteInputs`), [{ sessionId: duplicateSession, data: 'echo return one\recho return two' }]);

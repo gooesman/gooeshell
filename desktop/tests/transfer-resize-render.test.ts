@@ -20,5 +20,5 @@ test('transfer popover preserves the terminal, file selection and independently 
   const exit=await new Promise<number|null>((resolve,reject)=>{child.once('close',resolve);child.once('error',reject);}); clearTimeout(timeout);
   const result=JSON.parse(await fs.readFile(report,'utf8').catch(()=>{throw new Error('No resize report: '+stderr);}));
   t.diagnostic(`resize artifacts: ${artifacts}`); assert.equal(exit,0,JSON.stringify(result)); assert.equal(result.success,true,JSON.stringify(result));
-  for(const name of ['toolbar','pointer','popover','keyboard','outside','restoreFiles','bounds','navigation','dialogFocus'])assert.equal(result.checks[name],true,name);
+  for(const name of ['toolbar','pointer','popover','keyboard','outside','restoreFiles','bounds','navigation','filteredCleanup','dialogFocus'])assert.equal(result.checks[name],true,name);
 });

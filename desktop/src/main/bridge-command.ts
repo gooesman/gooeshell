@@ -21,15 +21,26 @@ export function executeBridgeCommand(client:Client,request:BridgeCommand,encodin
 export function executeBridgeChannel(client:Client,command:string,encoding:string,signal:AbortSignal,timeoutMs:number,input?:Buffer,output:'head'|'taskTail'='head'):Promise<BridgeCommandResult>{
   signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
-    let stream:ClientChannel|undefined,settled=false,bytes=0,truncated=false,exitCode:number|null=null,exitSignal:string|null=null;
-    const stdout:Buffer[]=[],stderr:Buffer[]=[];
+    let stream:ClientChannel|undefined,settled=false,bytes=0,exitCode:number|null=null,exitSignal:string|null=null;
+    const stdout:Buffer[]=[],stderr:Buffer[]=[],truncated=new Set<Buffer[]>();
+    const decode=(chunks:Buffer[])=>{
+      const buffer=Buffer.concat(chunks);
+      if(encoding!=='utf8'||!truncated.has(chunks))return iconv.decode(buffer,encoding);
+      // A prefix may end mid-character. Leave the decoder's incomplete bytes unflushed.
+      if(output!=='taskTail'||chunks!==stdout)return iconv.getDecoder(encoding).write(buffer);
+      // The tmux status line is intact. Only the start of the retained tail can be split.
+      const start=buffer.indexOf(10)+1;
+      let first=start;
+      while(first<buffer.length&&(buffer[first]&0xc0)===0x80)first++;
+      return buffer.toString('utf8',0,start)+buffer.toString('utf8',first);
+    };
     const finish=(error?:Error)=>{
       if(settled)return;
       settled=true;
       clearTimeout(timer);
       signal.removeEventListener('abort',abort);
       if(error){stream?.destroy();reject(error);return;}
-      resolve({stdout:iconv.decode(Buffer.concat(stdout),encoding),stderr:iconv.decode(Buffer.concat(stderr),encoding),exitCode,signal:exitSignal,truncated});
+      resolve({stdout:decode(stdout),stderr:decode(stderr),exitCode,signal:exitSignal,truncated:truncated.size>0});
     };
     const abort=()=>finish(new Error('MCP 命令已取消；已启动的受管后台任务会继续运行'));
     const timer=setTimeout(()=>finish(new Error('命令执行超时；后台任务请使用 start_task，并通过 read_task 确认状态')),timeoutMs);
@@ -38,7 +49,7 @@ export function executeBridgeChannel(client:Client,command:string,encoding:strin
       if(take)chunks.push(Buffer.from(data.subarray(0,take)));
       bytes+=take;
       if(take===data.length)return;
-      truncated=true;
+      truncated.add(chunks);
       if(output!=='taskTail'||chunks!==stdout||!chunks.length)return;
       // Keep the tmux status line intact and roll only the captured pane output.
       if(chunks.length>1)chunks.splice(0,chunks.length,Buffer.concat(chunks));
