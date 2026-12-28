@@ -147,6 +147,25 @@ test('real SSH/SFTP transfers with verified resume and no overwrite', { skip: re
     assert.equal(await fs.readFile(path.join(remote, '树', '空 格.txt'), 'utf8'), '你好，gooeshell');
     assert.ok((await fs.stat(path.join(remote, '树', 'empty'))).isDirectory());
   });
+  await t.test('a directory retry checks the published file and resumes the interrupted second file', async () => {
+    for (const direction of ['upload', 'download'] as const) {
+      const name = `batch-${direction}`;
+      const source = path.join(direction === 'upload' ? local : remote, name);
+      const target = path.join(direction === 'upload' ? remote : local, name);
+      await fs.mkdir(source);
+      for (const file of ['a', 'b']) await fs.writeFile(path.join(source, file), bytes);
+      await assert.rejects(transfer(direction, name, { abortAt: bytes.length + 64 * 1024 }), /已取消/);
+      const entries = await fs.readdir(target);
+      assert.equal(entries.filter(file => file.endsWith('.gooeshell.part')).length, 1);
+      const published = path.join(target, entries.find(file => file === 'a' || file === 'b')!);
+      const before = await fs.stat(published);
+      const result = await transfer(direction, name);
+      assert.equal(result.done, 2 * bytes.length);
+      assert.equal((await fs.stat(published)).ino, before.ino);
+      assert.deepEqual((await fs.readdir(target)).sort(), ['a', 'b']);
+      for (const file of ['a', 'b']) assert.deepEqual(await fs.readFile(path.join(target, file)), bytes);
+    }
+  });
   await t.test('connection loss during cancellation settles instead of hanging cleanup', { timeout: 5_000 }, async () => {
     const source = path.join(local, 'disconnect.bin');
     await fs.writeFile(source, bytes);

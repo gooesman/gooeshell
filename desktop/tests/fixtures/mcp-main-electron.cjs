@@ -110,6 +110,9 @@ async function run(){
   transport=new StdioClientTransport({...config,env:{...config.env},stderr:'pipe'});
   let stderr='';transport.stderr.on('data',bytes=>stderr+=bytes.toString());
   client=new Client({name:'gooeshell-packaged-fixture',version:'1.0.0'});await client.connect(transport);
+  const version=client.getServerVersion().version;
+  assert.deepEqual(await tool('bridge_status'),{connected:true,appVersion:version,adapterVersion:version,versionMatch:true});
+  report.checks.bridgeStatus=true;
   assert.equal(client.getInstructions(),copied,'copied guide must match the initialized MCP instructions');report.checks.aiUsageGuide=true;
   phase='create a saved connection without connecting';
   await call('saveGroup',{id:'mcp-group',name:'MCP 测试组',icon:'folder',order:0});
@@ -218,6 +221,10 @@ async function run(){
     const zero=await finished(await tool('start_task',{sessionId:reused.id,command:"printf 'TASK_中文\\n'; exit 0",cwd:linuxRoot+"/dir's 中文"}));
     assert.equal(zero.exitCode,0);assert.match(zero.output,/TASK_中文/);assert.equal(zero.signal,null);
     const nonzero=await finished(await tool('start_task',{sessionId:reused.id,command:"printf 'EXPECTED_ERROR\\n' >&2; exit 7"}));assert.equal(nonzero.exitCode,7);assert.match(nonzero.output,/EXPECTED_ERROR/);
+    const verbose=await finished(await tool('start_task',{sessionId:reused.id,command:`python3 -c 'for i in range(700): print("x"*120)'; printf 'LAST_ERROR_中文\\n'; exit 7`}));
+    const tail=await tool('read_task',{sessionId:reused.id,taskId:verbose.taskId,tailLines:1000});
+    assert.equal(tail.exitCode,7);assert.equal(tail.truncated,true);assert.ok(tail.output.endsWith('LAST_ERROR_中文'));
+    report.checks.tmuxOutputTail=true;
     const parallel=await Promise.all([0,7].map(code=>tool('start_task',{sessionId:reused.id,command:`printf PARALLEL_${code}; exit ${code}`})));
     assert.notEqual(parallel[0].paneId,parallel[1].paneId);assert.deepEqual((await Promise.all(parallel.map(finished))).map(task=>task.exitCode),[0,7]);
     const running=await tool('start_task',{sessionId:reused.id,command:'sleep 30'});assert.equal(running.state,'running');assert.equal(running.exitCode,null);

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ArrowUpDown, Ellipsis, RotateCw, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ArrowUpDown, Ellipsis, Pause, Play, RotateCw, Search, Trash2, X } from 'lucide-react';
 import type { TransferInfo } from '../shared/types';
 import './transfer-workspace.css';
 
@@ -32,17 +32,19 @@ function remainingTime(seconds: number) {
 
 type TransferActions = {
   cancel: (id: string) => void;
-  retry: (transfer: TransferInfo) => void;
+  retry: (transfer: TransferInfo) => Promise<void>;
   context: (event: MouseEvent, id: string) => void;
 };
 
-function TransferRow({ transfer, cancel, retry, context, busy }: TransferActions & { transfer: TransferInfo; busy: boolean }) {
+function TransferRow({ transfer, cancel, retry, context, busy, selected, select }: TransferActions & {
+  transfer: TransferInfo; busy: boolean; selected: boolean; select: () => void;
+}) {
   const preparing = transfer.state === 'packing' || transfer.state === 'extracting';
   const checking = transfer.state === 'checking';
   const verification = checking ? transfer.verification : undefined;
   const indeterminate = (preparing && !transfer.total) || (checking && (!verification || !(verification.total > 0)));
   const archived = transfer.mode === 'archive';
-  const transferring = transfer.state === 'transferring';
+  const transferring = transfer.state === 'transferring' && !transfer.paused;
   const speed = transfer.bytesPerSecond;
   const validSpeed = speed !== undefined && Number.isFinite(speed) && speed >= 0;
   const eta = validSpeed && speed > 0 && transfer.total > 0 ? remainingTime(Math.max(0, transfer.total - transfer.done) / speed) : '估算中';
@@ -70,6 +72,7 @@ function TransferRow({ transfer, cancel, retry, context, busy }: TransferActions
 
   return <div className="transfer-row" data-transfer-id={transfer.id} tabIndex={0} onContextMenu={event => context(event, transfer.id)}>
     <div className="transfer-file">
+      {!activeTransferStates.includes(transfer.state) && <input type="checkbox" aria-label={`选择记录 ${transfer.name}`} checked={selected} onChange={select} />}
       <Direction className="transfer-direction" size={16} aria-label={label} />
       <strong className="transfer-name" title={transfer.name}>{transfer.name}</strong>
       <span className="transfer-origin">{transfer.origin === 'mcp' ? 'MCP' : '手动'}</span>
@@ -77,7 +80,7 @@ function TransferRow({ transfer, cancel, retry, context, busy }: TransferActions
     <div className="transfer-path" title={`${source} · ${transfer.source}\n→ ${destination} · ${transfer.destination}`}>
       <span>{transfer.direction === 'server' ? route : label}{archived && ' · 压缩'}</span>
       <span className="transfer-connection">
-        <span>{source}</span><span aria-hidden="true">→</span><span>{destination}</span>
+        {transfer.sessionId ? <><span>{source}</span><span aria-hidden="true">→</span><span>{destination}</span></> : <span>历史下载 · {transfer.destination}</span>}
       </span>
     </div>
     <div className="transfer-amount">
@@ -95,7 +98,7 @@ function TransferRow({ transfer, cancel, retry, context, busy }: TransferActions
         </div>}
       </div>
     </div>
-    <span className={`transfer-status ${transfer.state}`}>{busy ? '正在停止…' : status}</span>
+    <span className={`transfer-status ${transfer.state}`}>{busy ? '正在停止…' : transfer.paused ? '已暂停' : status}</span>
     <div className="transfer-actions">
       {activeTransferStates.includes(transfer.state) && <button type="button" className="icon-button" title="取消传输" aria-label="取消传输" disabled={busy} onClick={() => cancel(transfer.id)}><X size={15} /></button>}
       {canRetry && <button type="button" className="icon-button" title={retryLabel} aria-label={retryLabel} disabled={busy} onClick={() => retry(transfer)}><RotateCw size={14} /></button>}
@@ -108,56 +111,108 @@ function TransferRow({ transfer, cancel, retry, context, busy }: TransferActions
 type Props = TransferActions & {
   transfers: TransferInfo[];
   busyIds: string[];
-  clearFinished: () => void;
+  clearFinished: (ids?: Set<string>) => void;
+  keepDownloads: boolean;
+  toggleHistory: () => void;
+  paused: boolean;
+  togglePause: () => Promise<void>;
   onClose: () => void;
   focusRequest?: { id: string };
 };
 
-export default function TransferWorkspace({ transfers, busyIds, clearFinished, onClose, focusRequest, ...actions }: Props) {
+export default function TransferWorkspace({ transfers, busyIds, clearFinished, onClose, focusRequest, keepDownloads, toggleHistory, paused, togglePause, ...actions }: Props) {
   const [filter, setFilter] = useState<Filter>('all');
+  const [query, setQuery] = useState('');
+  const [origin, setOrigin] = useState('');
+  const [selected, setSelected] = useState(new Set<string>());
+  const [retrying, setRetrying] = useState(false);
+  const search = query.trim().toLowerCase();
   const list = useRef<HTMLDivElement>(null);
   const focused = useRef<Props['focusRequest']>(undefined);
   const counts = { all: transfers.length, active: 0, completed: 0, failed: 0, cancelled: 0 };
   const visible = transfers.filter(transfer => {
+    if (origin && (transfer.origin ?? 'manual') !== origin) return false;
+    if (search && ![transfer.name, transfer.sourceName, transfer.destinationName, transfer.source, transfer.destination].some(text => text?.toLowerCase().includes(search))) return false;
     const state = transfer.state;
     const group = state === 'completed' || state === 'failed' || state === 'cancelled' ? state : 'active';
     counts[group]++;
     return filter === 'all' || group === filter;
   });
+  const chosen = visible.filter(t => selected.has(t.id) && !activeTransferStates.includes(t.state));
+  const failed = (chosen.length ? chosen : visible).filter(t => t.state === 'failed' && !busyIds.includes(t.id));
+  const active = transfers.filter(t => activeTransferStates.includes(t.state));
+  const queued = active.filter(t => t.state === 'queued').length;
+  const speed = active.reduce((sum, t) => sum + (!t.paused && t.state === 'transferring' ? t.bytesPerSecond || 0 : 0), 0);
+  const remaining = active.reduce((sum, t) => sum + Math.max(0, t.total - t.done), 0);
+  const canEstimate = speed > 0 && remaining > 0 && active.every(t => t.state === 'transferring' && t.total > 0 && !t.paused);
+  const resetSelection = () => { setSelected(new Set()); list.current?.scrollTo(0, 0); };
 
   useLayoutEffect(() => {
     if (!focusRequest || focused.current === focusRequest) return;
-    if (filter !== 'all') { setFilter('all'); return; }
+    if (filter !== 'all' || query || origin) { setFilter('all'); setQuery(''); setOrigin(''); resetSelection(); return; }
     const row = list.current?.querySelector<HTMLElement>(`[data-transfer-id="${CSS.escape(focusRequest.id)}"]`);
     if (!document.querySelector('[role="dialog"]:not(.transfer-popover)')) row?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: 'center' });
     focused.current = focusRequest;
-  }, [focusRequest, filter]);
+  }, [focusRequest, filter, query, origin]);
 
   return <div id="transfer-workspace" className="transfer-area">
     <div className="transfer-header">
       <h2>传输管理</h2>
-      <button type="button" className="transfer-clear" disabled={!counts.completed && !counts.cancelled}
-        aria-label="清除已完成和已取消的记录" title="清除已完成和已取消的记录" onClick={clearFinished}>
-        <Trash2 size={14} /><span>清除已完成和已取消</span>
-      </button>
+      {(active.some(t => t.direction !== 'server') || paused) && <button type="button" className="transfer-clear"
+        title="暂停普通上传下载和排队任务，已开始的压缩、校验和服务器间传输继续执行" onClick={togglePause}>
+        {paused ? <Play size={14}/> : <Pause size={14}/>}{paused ? '继续队列' : '暂停队列'}
+      </button>}
+      {failed.length > 0 && <button type="button" className="transfer-clear" disabled={retrying} onClick={async () => {
+        setRetrying(true);
+        try { for (const transfer of failed) await actions.retry(transfer); }
+        finally { setRetrying(false); resetSelection(); }
+      }}><RotateCw size={14}/>重试失败项 ({failed.length})</button>}
+      {chosen.length ? <button type="button" className="transfer-clear" onClick={() => {
+        clearFinished(new Set(chosen.map(t => t.id))); resetSelection();
+      }}><Trash2 size={14}/>删除记录 ({chosen.length})</button> :
+        <button type="button" className="transfer-clear" disabled={!transfers.some(t => t.state === 'completed' || t.state === 'cancelled')}
+          aria-label="清除已完成和已取消的记录" title="清除所有已完成和已取消的记录" onClick={() => clearFinished()}>
+          <Trash2 size={14} /><span>清除已完成和已取消</span>
+        </button>}
       <button type="button" className="icon-button" aria-label="关闭传输管理" title="关闭传输管理" onClick={onClose}><X size={16} /></button>
+    </div>
+    <div className="transfer-tools">
+      <label className="transfer-search"><Search size={14} />
+        <input type="search" aria-label="搜索传输" placeholder="搜索文件、路径或连接" value={query}
+          onChange={event => { setQuery(event.target.value); resetSelection(); }} />
+      </label>
+      <select aria-label="发起方式" value={origin} onChange={event => { setOrigin(event.target.value); resetSelection(); }}>
+        <option value="">全部来源</option><option value="manual">手动</option><option value="mcp">MCP</option>
+      </select>
+      <label title="仅在本机保留最近 100 条已完成下载的路径等信息，关闭即清除历史">
+        <input type="checkbox" checked={keepDownloads} onChange={toggleHistory}/>保留下载历史
+      </label>
     </div>
     <div className="transfer-filters" role="group" aria-label="按状态筛选">
       {(Object.keys(filters) as Filter[]).map(key =>
         <button type="button" key={key} aria-label={filters[key]} aria-pressed={filter === key}
-          onClick={() => { setFilter(key); list.current?.scrollTo(0, 0); }}>
+          onClick={() => { setFilter(key); resetSelection(); }}>
           {filters[key]}<span>{counts[key]}</span>
         </button>
       )}
     </div>
     <div ref={list} className="transfer-list" id="transfer-queue-body">
       {visible.length ? visible.map(transfer =>
-        <TransferRow key={transfer.id} transfer={transfer} busy={busyIds.includes(transfer.id)} {...actions} />
+        <TransferRow key={transfer.id} transfer={transfer} busy={busyIds.includes(transfer.id)} {...actions}
+          selected={selected.has(transfer.id)} select={() => setSelected(previous => {
+            const next = new Set(previous);
+            if (!next.delete(transfer.id)) next.add(transfer.id);
+            return next;
+          })} />
       ) : <div className="transfer-empty">
         <ArrowUpDown size={28} strokeWidth={1.4} />
-        {filter === 'all' ? '暂无传输任务' : `暂无${filters[filter]}的任务`}
+        {search || origin ? '没有匹配的传输记录' : filter === 'all' ? '暂无传输任务' : `暂无${filters[filter]}的任务`}
       </div>}
     </div>
+    {(active.length > 0 || paused) && <div className="transfer-summary">
+      <span>{paused ? '队列已暂停 · ' : ''}剩余 {active.length} 项{queued ? ` · 排队 ${queued} 项` : ''}</span>
+      <span>总速度 {bytes(speed)}/s{canEstimate ? ` · ${remainingTime(remaining / speed)}` : ''}</span>
+    </div>}
   </div>;
 }

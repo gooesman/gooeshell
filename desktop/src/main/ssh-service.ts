@@ -73,7 +73,11 @@ interface JumpTransport {
   established: boolean;
   failure?: Error;
 }
-interface TransferJob { info: TransferInfo; abort: AbortController; client?: Client; completion?:Promise<unknown> }
+interface TransferJob {
+  info: TransferInfo; abort: AbortController; client?: Client; completion?:Promise<unknown>;
+  start?: () => void;
+  resume?: () => void;
+}
 const transferFinished = (info: TransferInfo) => ['completed', 'cancelled', 'failed'].includes(info.state);
 interface HostQuestion { resolve: (decision: HostKeyDecision) => void; timer: NodeJS.Timeout; ownerId: string }
 interface ConnectAttempt { cancelled:boolean;session?:Session; }
@@ -117,6 +121,7 @@ export class SshService {
   private readonly sessions = new Map<string, Session>();
   private readonly bridgeJobs = new Map<string,AbortController>();
   private readonly jobs = new Map<string, TransferJob>();
+  private transfersPaused = false;
   private readonly questions = new Map<string, HostQuestion>();
   private readonly attempts = new Map<string, ConnectAttempt>();
   private readonly keyAttempts = new Map<string, { cancelled: boolean; session?: Session }>();
@@ -918,6 +923,57 @@ export class SshService {
     job.completion=this.serverTransferQueue;
     return info.id;
   }
+  transferBatch(request: Omit<TransferRequest, 'source'> & {source: string[]}): string[] {
+    request.source.forEach(validPath);
+    return request.source.map(source => this.transfer({ ...request, source }, 'mcp'));
+  }
+
+  private drainTransfers() {
+    if (this.transfersPaused || this.stopped) return;
+    const sessions = new Map<string, number>();
+    let running = 0;
+    const count = (id: string) => { running++; sessions.set(id, (sessions.get(id) ?? 0) + 1); };
+    for (const job of this.jobs.values()) {
+      if (job.info.direction !== 'server' && !job.start) count(job.info.sessionId);
+      if (running >= 4) return;
+    }
+    for (const job of this.jobs.values()) {
+      if (!job.start || (sessions.get(job.info.sessionId) ?? 0) >= 2) continue;
+      const start = job.start;
+      job.start = undefined;
+      count(job.info.sessionId);
+      start();
+      if (running >= 4) break;
+    }
+  }
+
+  pauseTransfers(paused: boolean) {
+    this.transfersPaused = paused;
+    for (const job of this.jobs.values()) {
+      if (job.start) {
+        job.info.paused = paused;
+        this.transferEvent(job.info);
+      }
+      if (!paused) job.resume?.();
+    }
+    this.drainTransfers();
+  }
+
+  private pausePoint(job: TransferJob) {
+    if (!this.transfersPaused || job.abort.signal.aborted) return;
+    job.info.paused = true;
+    job.info.bytesPerSecond = undefined;
+    this.transferEvent(job.info);
+    return new Promise<void>(resolve => {
+      job.resume = () => {
+        job.resume = undefined;
+        job.info.paused = false;
+        this.transferEvent(job.info);
+        resolve();
+      };
+    });
+  }
+
   transfer(request: TransferRequest, origin: TransferInfo['origin'] = 'manual'): string {
     const session = this.session(request.sessionId);
     if (request.elevated) throw new Error('本版暂不支持 sudo 大文件传输。请先传入自己有权限的目录；没有执行任何上传或下载。');
@@ -939,8 +995,7 @@ export class SshService {
       const now = performance.now();
       if (force || now - last > 100) { last = now; this.transferEvent(info); }
     };
-    emit(true);
-    void (async () => {
+    job.start = async () => {
       try {
         job.client = await this.openClient(session, job.abort.signal);
         if (job.abort.signal.aborted) throw new Error('已取消');
@@ -952,7 +1007,7 @@ export class SshService {
         if (request.mode === 'archive') {
           await performArchiveTransfer(job.client, sftp, request, info, job.abort.signal, emit,
             targetEndpoint(session), message => this.emit({ type: 'notice', message }));
-        } else await performSftpTransfer(sftp, request, info, job.abort.signal, emit, targetEndpoint(session), createTransferHash(sftp, job.client));
+        } else await performSftpTransfer(sftp, request, info, job.abort.signal, emit, targetEndpoint(session), createTransferHash(sftp, job.client), () => this.pausePoint(job));
         info.state = 'completed';
       } catch (error) {
         info.state = job.abort.signal.aborted ? 'cancelled' : 'failed';
@@ -962,8 +1017,12 @@ export class SshService {
         job.client?.destroy();
         this.jobs.delete(info.id);
         emit(true);
+        this.drainTransfers();
       }
-    })();
+    };
+    if (this.transfersPaused) info.paused = true;
+    emit(true);
+    this.drainTransfers();
     return info.id;
   }
 
@@ -971,6 +1030,14 @@ export class SshService {
     const job = this.jobs.get(id);
     if (!job || job.abort.signal.aborted) return;
     job.abort.abort();
+    if (job.start) {
+      job.info.state = 'cancelled';
+      job.info.paused = false;
+      this.jobs.delete(id);
+      this.transferEvent(job.info);
+      return;
+    }
+    job.resume?.();
     if(job.info.direction==='server'&&job.info.state==='queued'){job.info.state='cancelled';this.jobs.delete(id);this.transferEvent(job.info);}
     job.info.bytesPerSecond = undefined;
     this.emit({ type: 'transfer', transfer: { ...job.info } });

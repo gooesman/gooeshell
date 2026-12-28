@@ -18,7 +18,7 @@ export function executeBridgeCommand(client:Client,request:BridgeCommand,encodin
   const command=request.sudo?'sudo '+(password===undefined?'-n':'-S -p \'\'')+' -- /bin/sh -c '+quote(script):'/bin/sh -c '+quote(script);
   return executeBridgeChannel(client,command,encoding,signal,request.timeoutMs,request.sudo&&password!==undefined?Buffer.from(password+'\n','utf8'):undefined);
 }
-export function executeBridgeChannel(client:Client,command:string,encoding:string,signal:AbortSignal,timeoutMs:number,input?:Buffer):Promise<BridgeCommandResult>{
+export function executeBridgeChannel(client:Client,command:string,encoding:string,signal:AbortSignal,timeoutMs:number,input?:Buffer,output:'head'|'taskTail'='head'):Promise<BridgeCommandResult>{
   signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
     let stream:ClientChannel|undefined,settled=false,bytes=0,truncated=false,exitCode:number|null=null,exitSignal:string|null=null;
@@ -37,7 +37,16 @@ export function executeBridgeChannel(client:Client,command:string,encoding:strin
       const take=Math.min(data.length,65536-bytes);
       if(take)chunks.push(Buffer.from(data.subarray(0,take)));
       bytes+=take;
-      if(take<data.length)truncated=true;
+      if(take===data.length)return;
+      truncated=true;
+      if(output!=='taskTail'||chunks!==stdout||!chunks.length)return;
+      // Keep the tmux status line intact and roll only the captured pane output.
+      if(chunks.length>1)chunks.splice(0,chunks.length,Buffer.concat(chunks));
+      const buffer=chunks[0],start=buffer.indexOf(10)+1;
+      if(!start)return;
+      const count=Math.min(data.length-take,buffer.length-start);
+      buffer.copyWithin(start,start+count);
+      data.copy(buffer,buffer.length-count,data.length-count);
     };
     signal.addEventListener('abort',abort,{once:true});
     try{client.exec(command,(error,channel)=>{

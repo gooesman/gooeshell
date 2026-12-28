@@ -28,7 +28,7 @@ import {confirmExternalEditorExit} from './external-editor-close';
 import {launchExternalEditor,externalEditorCommand,externalEditorForFile} from './external-editor-launch';
 import {checkForUpdate,type UpdatePlatform} from './update-check';
 import {downloadUpdate} from './update-download';
-import {prepareWindowsUpdate,launchWindowsUpdate,type WindowsUpdatePlan} from './update-install';
+import {prepareWindowsUpdate,launchWindowsUpdate,discardWindowsUpdate,confirmWindowsUpdate,type WindowsUpdatePlan} from './update-install';
 import {encryptBackup,decryptBackup,validateBackupPassword} from './portable-backup';
 import {backupCatalog,readPortableConfig,collectPortableConfig,completeBackupKeyPassphrases,importPortableConfig,validatePortableConfig,type PortableConfig} from './portable-config';
 import type {UpdateAsset,UpdateRelease} from '../shared/update';
@@ -133,7 +133,7 @@ async function fonts():Promise<string[]>{
  if(process.platform!=='win32')return availableFontFamilies((await systemFontCatalog()).map(font=>font.family));
  return new Promise(resolve=>execFile('powershell.exe',['-NoProfile','-NonInteractive','-Command',"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families.Name | ConvertTo-Json -Compress"],{windowsHide:true,timeout:10000,maxBuffer:1024*1024},(err,out)=>{try{const data=JSON.parse(out);resolve(availableFontFamilies(Array.isArray(data)?data:typeof data==='string'?[data]:[]));}catch{resolve(known);}}));
 }
-const remoteMethods=new Set(['confirmHostKey','remoteList','terminalCwd','transfer','serverTransfer','cancelTransfer','chmod','runFile']);
+const remoteMethods=new Set(['confirmHostKey','remoteList','terminalCwd','transfer','serverTransfer','cancelTransfer','pauseTransfers','chmod','runFile']);
 if(primaryInstance)app.whenReady().then(async()=>{
  app.setAboutPanelOptions({applicationName:'GooeShell'});
  configureApplicationMenu();
@@ -176,18 +176,22 @@ if(primaryInstance)app.whenReady().then(async()=>{
  const initialTheme=(await store.settings()).theme;
  win=new BrowserWindow({icon:windowIcon,width:1460,height:940,minWidth:960,minHeight:640,frame:false,backgroundColor:initialTheme==='light'?'#ffffff':'#0b0b0b',show:false,title:'GooeShell',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false}});
  let checkingExternalClose=false,externalCloseApproved=false;
+ function cancelPendingUpdate(){
+  const plan=pendingUpdate;pendingUpdate=undefined;
+  if(plan)void discardWindowsUpdate(plan).catch(error=>sendEvent({type:'notice',message:'取消更新后无法清理本次临时文件：'+String(error)}));
+ }
  win.on('close',event=>{
   if(checkingExternalClose){event.preventDefault();return;}
   if(externalCloseApproved){externalCloseApproved=false;return;}
   discardEditorApproved=false;
-  if(editorState.dirty||editorState.busy){if(!confirmEditorClose()){pendingUpdate=undefined;event.preventDefault();return;}discardEditorApproved=true;}
+  if(editorState.dirty||editorState.busy){if(!confirmEditorClose()){cancelPendingUpdate();event.preventDefault();return;}discardEditorApproved=true;}
   event.preventDefault();checkingExternalClose=true;
   void confirmExternalEditorExit(externalEditor,options=>dialog.showMessageBoxSync(win,options),()=>sendEvent({type:'showExternalEdits'})).then(approved=>{
    checkingExternalClose=false;
-   if(approved&&!win.isDestroyed()){externalCloseApproved=true;win.close();}else{discardEditorApproved=false;pendingUpdate=undefined;}
-  }).catch(()=>{checkingExternalClose=false;discardEditorApproved=false;pendingUpdate=undefined;if(!win.isDestroyed())dialog.showMessageBoxSync(win,{type:'error',message:'检查外部文件状态失败，请在底部“外部编辑”中查看文件后重试。'});});
+   if(approved&&!win.isDestroyed()){externalCloseApproved=true;win.close();}else{discardEditorApproved=false;cancelPendingUpdate();}
+  }).catch(()=>{checkingExternalClose=false;discardEditorApproved=false;cancelPendingUpdate();if(!win.isDestroyed())dialog.showMessageBoxSync(win,{type:'error',message:'检查外部文件状态失败，请在底部“外部编辑”中查看文件后重试。'});});
  });
- win.webContents.on('will-prevent-unload',event=>{if(discardEditorApproved||confirmEditorClose()){discardEditorApproved=false;event.preventDefault();}});
+ win.webContents.on('will-prevent-unload',event=>{if(discardEditorApproved||confirmEditorClose()){discardEditorApproved=false;event.preventDefault();}else cancelPendingUpdate();});
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
  win.webContents.on('will-navigate',(event,url)=>{if(url!==win.webContents.getURL())event.preventDefault();});
  session.defaultSession.setPermissionRequestHandler((_wc,_permission,callback)=>callback(false));
@@ -564,9 +568,18 @@ if(primaryInstance)app.whenReady().then(async()=>{
    }finally{signal.removeEventListener('abort',cancel);}
   }
   if(name==='list_transfers'){
-   const transfers:TransferInfo[]=await remote('listTransfers',args);
-   return transfers.map(({id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total})=>
-    ({transferId:id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total}));
+   const transfers:TransferInfo[]=await remote('listTransfers',{sessionId:args.sessionId});
+   const ids = args.transferIds && new Set<string>(args.transferIds);
+   const rows = transfers.filter(t => !ids || ids.has(t.id)).map(({id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total,paused,bytesPerSecond})=>
+    ({transferId:id,sessionId,targetSessionId,direction,origin,sourceName,destinationName,name,state,done,total,paused,bytesPerSecond}));
+   if (!ids) return rows;
+   for (const row of rows) ids.delete(row.transferId);
+   const count = (state: TransferInfo['state']) => rows.filter(t => t.state === state).length;
+   const completed = count('completed'), failed = count('failed'), cancelled = count('cancelled');
+   return {transfers:rows, missing:[...ids], completed, failed, cancelled, active:rows.length-completed-failed-cancelled,
+    done:rows.reduce((sum,t)=>sum+t.done,0),
+    total:ids.size || rows.some(t=>!t.total && t.state!=='completed') ? null : rows.reduce((sum,t)=>sum+t.total,0),
+    bytesPerSecond:rows.reduce((sum,t)=>sum+(!t.paused && t.state==='transferring' ? t.bytesPerSecond || 0 : 0),0)};
   }
   if(name==='wait_transfer'){
    const requestId=randomUUID(),cancel=()=>{void remote('cancelBridgeExec',requestId).catch(()=>{});};
@@ -576,7 +589,10 @@ if(primaryInstance)app.whenReady().then(async()=>{
   }
   if(name==='read_transfer')return remote('readTransfer',args.transferId);
   if(name==='stop_transfer'){await remote('cancelTransfer',args.transferId);return{transferId:args.transferId,cancelRequested:true};}
-  if(name==='transfer_file')return{transferId:await remote('transfer',args,'mcp')};
+  if(name==='transfer_file'){
+   if(Array.isArray(args.source))return{transferIds:await remote('transferBatch',args)};
+   return{transferId:await remote('transfer',args,'mcp')};
+  }
   if(name==='transfer_between_servers')return{transferId:await remote('serverTransfer',args,'mcp')};
   const profile=sessionProfiles.get(args.sessionId);if(!profile)throw new Error('SSH 会话已断开，请先调用 connect');
   if(name==='read_remote_text'||name==='write_remote_text'||name==='edit_remote_text')return bridgeRemoteText(name,args,signal,remote,()=>sessionProfiles.get(args.sessionId)===profile);
@@ -606,8 +622,9 @@ if(primaryInstance)app.whenReady().then(async()=>{
  const dev=process.env.GOOESHELL_DEV_URL;
  if(dev){if(!/^http:\/\/127\.0\.0\.1:5173\/?$/.test(dev))throw new Error('Invalid development URL');await win.loadURL(dev);}else await win.loadFile(path.join(__dirname,'../../dist/index.html'));
  win.show();
+ if(process.platform==='win32'&&app.isPackaged)await confirmWindowsUpdate(app.getPath('userData')).catch(()=>sendEvent({type:'notice',message:'新版已启动，但无法写入更新确认。'}));
  const updateFailure=path.join(app.getPath('userData'),'updates','last-error.txt');
- try{await fs.unlink(updateFailure);void dialog.showMessageBox(win,{type:'error',title:'更新未完成',message:'更新未能完成，程序目录和配置已保留。',detail:'请关闭可能占用程序目录的其他进程后重试。'});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')sendEvent({type:'notice',message:'无法读取更新状态，请检查应用数据目录。'});}
+ try{await fs.unlink(updateFailure);void dialog.showMessageBox(win,{type:'error',title:'更新未完成',message:'更新未能完成，程序目录和配置已保留。',detail:'可能是新版启动失败或程序目录被占用，请检查应用数据目录下 updates 中的日志后重试。'});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')sendEvent({type:'notice',message:'无法读取更新状态，请检查应用数据目录。'});}
  await mcpBridge.load().catch(error=>sendEvent({type:'notice',message:'MCP 桥接未启动：'+(error instanceof Error?error.message:String(error))}));
  if(activateWhenReady)activateWindow();
 });

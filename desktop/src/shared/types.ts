@@ -84,6 +84,7 @@ export interface TransferInfo {
   sourceName?: string; destinationName?: string; destinationDir?: string;
   source: string; destination: string; total: number; done: number;
   bytesPerSecond?: number;
+  paused?: boolean;
   verification?: { done: number; total: number; method: 'sha256' | 'readback'; stage: 'resume' | 'final' };
   mode?: 'direct' | 'archive';
   state: 'queued' | 'packing' | 'checking' | 'transferring' | 'extracting' | 'completed' | 'cancelled' | 'failed';
@@ -188,6 +189,7 @@ export interface DesktopApi {
   transfer(request: TransferRequest): Promise<string>;
   serverTransfer(request: ServerTransferRequest): Promise<string>;
   cancelTransfer(id: string): Promise<void>;
+  pauseTransfers(paused: boolean): Promise<void>;
   readFile(request: RemoteRequest & { side: 'local' | 'remote' }): Promise<TextFile>;
   writeFile(request: RemoteRequest & { side: 'local' | 'remote'; text: string }): Promise<void>;
   readTextFile(request: TextReadRequest): Promise<EditableTextFile>;

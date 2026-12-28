@@ -54,13 +54,18 @@ fsutil hardlink list "$env:APPDATA\gooeshell\mcp-bridge.json"
 | `read_remote_text` | `sessionId`、绝对 `path`；可选 `encoding` | 读取远程文本、版本、编码、BOM 与换行信息 |
 | `write_remote_text` | `sessionId`、`path`、`text`、`encoding`、`expectedRevision`；可选 `bom` | 创建或完整保存远程文本；版本不一致时拒绝覆盖 |
 | `edit_remote_text` | `sessionId`、`path`、`expectedRevision`、`oldText`、`newText`；可选 `encoding` | 精确替换一处原文，保留其余内容和编码；原文必须恰好出现一次 |
-| `transfer_file` | `sessionId`、`direction`、`source`、`destinationDir`；可选 `resume`、`mode` | 本机上传 / 下载进入队列，返回 `transferId` |
+| `transfer_file` | `sessionId`、`direction`、`source`、`destinationDir`，可选 `resume`、`mode` | 单路径返回 `transferId`，1–100 个不同路径的数组按输入顺序返回 `transferIds` |
 | `transfer_between_servers` | `sessionId`、`targetSessionId`、绝对 `source`、绝对 `destinationDir`；可选 `route` | 直推 / 反向拉取进入队列，返回 `transferId` |
-| `list_transfers` | 可选 `sessionId` | 按创建时间从新到旧列出传输编号、文件名、方向、会话、状态和进度，服务器间传输可按任一端筛选 |
+| `list_transfers` | 可选 `sessionId`、`transferIds` | 默认返回任务列表，按任一端会话筛选。传入编号数组时返回批量进度和任务明细 |
 | `read_transfer` | `transferId` | 传输、校验、速度和路线状态；最近 200 项在程序运行期间保留 |
 | `wait_transfer` | `transferId`，可选 `timeoutMs`（默认 30000，范围 100–50000 毫秒） | 等到完成、失败、取消或本次等待超时，返回 `read_transfer` 详情和 `timedOut` |
 | `stop_transfer` | `transferId` | 请求取消；之后使用 `read_transfer` 确认结束 |
 | `show_in_app` | `kind=transfer` 与 `transferId` | 打开传输管理并定位到指定记录 |
+| `bridge_status` | 无 | 检查桥接连接、桌面端版本 `appVersion` 和当前适配器版本 `adapterVersion`。旧桌面端不支持时 `appVersion` 和 `versionMatch` 为 null |
+
+批量传输的所有路径使用同一会话、方向和目标目录。把 `transfer_file` 返回的 `{ "transferIds": [...] }` 原样交给 `list_transfers`，结果包含 `transfers` 明细、四类计数、已传字节、总字节和当前总速度。排队时总大小可能为 null。检查 `missing` 了解缺失或已过期的编号，每个任务仍可单独等待或停止。桌面端的暂停队列也适用于 MCP 上传下载，`paused` 表示任务已暂停。
+
+桥接允许同时 8 个传输等待和 8 个普通操作，另为状态检查、会话列表、传输查询和取消保留 2 个名额。长任务使用 tmux 时，`read_task` 在 64 KiB 上限内保留任务状态和最新输出，`truncated=true` 表示有内容被截断。
 
 AI 通过 `connect` 建立新连接时默认使用 `hostKeyPolicy=once`：自动接受目标服务器和跳板机给出的指纹，本次不核验已保存指纹，也不保存新指纹。仅当用户明确要求持久保存时使用 `hostKeyPolicy=save`；它会接受并保存本次目标服务器及跳板机指纹，已有不同记录会被替换。为了确保保存实际生效，`save` 会建立新的桥接连接，而不复用已有会话。**自动接受指纹不能验证服务器身份，可能将登录凭据交给冒充服务器；同一会话的后续连接仍会检查指纹是否改变。**普通桌面连接的确认方式和已有地址策略不受影响。没有可用密码时会返回 `AUTH_REQUIRED`，请在应用中连接或保存该连接的凭据，再重试；不用把密码写进聊天内容。
 

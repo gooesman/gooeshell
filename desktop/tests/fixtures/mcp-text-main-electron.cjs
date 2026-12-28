@@ -68,6 +68,20 @@ async function run(){
   const missing=await tool('transfer_file',{sessionId:session.id,direction:'download',source:`/${name}/missing.txt`,destinationDir:downloadDir});
   const failed=await tool('wait_transfer',{transferId:missing.transferId});
   assert.equal(failed.state,'failed');assert.equal(failed.origin,'mcp');
+  const batchDir=path.join(artifacts,'batch');await fs.mkdir(batchDir);
+  await call('pauseTransfers',true);
+  const batch=await tool('transfer_file',{sessionId:session.id,direction:'download',source:[`/${name}/ai-upload.txt`,`/${name}/脚本.sh`],destinationDir:batchDir});
+  assert.equal(batch.transferIds.length,2);
+  const queued=await tool('list_transfers',batch);
+  assert.equal(queued.active,2);assert.equal(queued.total,null);
+  for(const transferId of batch.transferIds)assert.equal((await tool('read_transfer',{transferId})).paused,true);
+  await call('pauseTransfers',false);
+  for(const transferId of batch.transferIds)assert.equal((await tool('wait_transfer',{transferId})).state,'completed');
+  assert.equal(await fs.readFile(path.join(batchDir,'ai-upload.txt'),'utf8'),'AI transfer fixture');
+  assert.equal(await fs.readFile(path.join(batchDir,'脚本.sh'),'utf8'),'echo 你好\n');
+  const summary=await tool('list_transfers',batch);
+  assert.deepEqual(summary.missing,[]);assert.equal(summary.completed,2);assert.equal(summary.active,0);
+  assert.equal(summary.done,summary.total);assert.equal(summary.transfers.length,2);
   report.success=true;
 }
 app.on('browser-window-created',(_event,created)=>{window=created;window.on('show',()=>window.hide());window.webContents.once('did-finish-load',()=>void run().catch(error=>{report.error=error.stack||String(error);}).finally(async()=>{

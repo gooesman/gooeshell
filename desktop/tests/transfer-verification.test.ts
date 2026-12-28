@@ -46,6 +46,9 @@ class MemorySftp extends EventEmitter {
     setImmediate(() => { let value: T; try { value = operation(); } catch (error) { callback(error as Error, undefined as T); return; } callback(undefined, value); });
   }
   realpath(name: string, callback: Callback<string>): void { this.reply(callback, () => { this.node(name); return name; }); }
+  readdir(name: string, callback: Callback<{ filename: string }[]>): void {
+    this.reply(callback, () => [...this.nodes.keys()].filter(key => path.posix.dirname(key) === name).map(key => ({ filename: path.posix.basename(key) })));
+  }
   lstat(name: string, callback: Callback<Stats>): void { this.reply(callback, () => this.stat(name)); }
   fstat(handle: Buffer, callback: Callback<Stats>): void { this.statCalls++; this.reply(callback, () => this.stat(this.name(handle))); }
   open(name: string, flags: string | number, attrsOrCallback: unknown, callback?: Callback<Buffer>): void {
@@ -131,10 +134,104 @@ async function fixture(t: TestContext, direction: Direction, data: Buffer, prefi
     if (direction === 'upload') assert.equal(sftp.nodes.has(remote), false);
     else await assert.rejects(fs.stat(local), { code: 'ENOENT' });
   };
-  return { sftp, abort, info, hashes, hash, run, result, partial, samples, assertUnpublished };
+  return { request, root, sftp, abort, info, hashes, hash, run, result, partial, samples, assertUnpublished };
 }
 
+test('a paused transfer stops between chunks, and resumes in order without losing bytes', async t => {
+  for (const direction of ['upload', 'download'] as const) {
+    const data = contents(3 * CHUNK);
+    const f = await fixture(t, direction, data);
+    let release!: () => void, reached!: () => void;
+    const paused = new Promise<void>(resolve => { reached = resolve; });
+    const running = performSftpTransfer(f.sftp.wrapper, f.request, f.info, f.abort.signal, () => {}, 'fixture', undefined, () => {
+      if (f.info.done !== CHUNK) return;
+      reached();
+      return new Promise<void>(resolve => { release = resolve; });
+    });
+    await Promise.race([paused, running]);
+    assert.deepEqual(await f.partial(), data.subarray(0, CHUNK));
+    release();
+    await running;
+    assert.deepEqual(await f.result(), data);
+  }
+});
+
+test('different servers cannot write the same local download or its partial during verification', async t => {
+  const data = contents(6 * CHUNK), other = Buffer.from(data);
+  other[5 * CHUNK] ^= 0xff;
+  const f = await fixture(t, 'download', data, data.subarray(0, 4 * CHUNK));
+  const competing = new MemorySftp(() => 'transferring');
+  const names = ['file.bin', 'file.bin.gooeshell.part'];
+  if (process.platform === 'win32') names.push('FILE.BIN');
+  await f.run(async (...args) => {
+    if (f.info.verification?.stage === 'resume') {
+      for (const name of names) {
+        const request = { ...f.request, source: '/remote/' + name };
+        competing.put(request.source, other);
+        await assert.rejects(performSftpTransfer(competing.wrapper, request, { ...f.info, id: randomUUID() },
+          new AbortController().signal, () => {}, 'other-server'), /另一个任务正在写入/);
+      }
+    }
+    return f.hash(...args);
+  });
+  assert.equal(competing.reads.length, 0);
+  assert.deepEqual(await f.result(), data);
+});
+
+test('a directory cannot use another entry as a partial or a Windows case alias', async t => {
+  const data = contents(CHUNK);
+  for (const alias of process.platform === 'win32' ? ['a.gooeshell.part', 'A'] : ['a.gooeshell.part']) {
+    const f = await fixture(t, 'download', data);
+    f.request.source = '/remote';
+    f.sftp.put('/remote/a', data);
+    f.sftp.put('/remote/' + alias, data);
+    await assert.rejects(f.run(), /目标路径冲突/);
+    assert.deepEqual(await fs.readdir(f.root), []);
+  }
+});
+
 for (const direction of ['upload', 'download'] as const) {
+  test(`${direction} still refuses a single published file with identical contents`, async t => {
+    const f = await fixture(t, direction, contents(CHUNK));
+    await f.run();
+    await assert.rejects(f.run(), /已存在/);
+  });
+
+  test(`${direction} resumes a directory by verifying published files and continuing the partial`, async t => {
+    const data = contents(5 * CHUNK), prefix = data.subarray(0, CHUNK);
+    const f = await fixture(t, direction, data);
+    const local = path.join(f.root, 'batch'), remote = '/remote/batch';
+    await fs.mkdir(local);
+    f.sftp.nodes.set(remote, { bytes: Buffer.alloc(0), mtime: 1, directory: true });
+    f.request.source = direction === 'upload' ? local : remote;
+    for (const [name, bytes] of [['a', data], ['empty', Buffer.alloc(0)]] as const) {
+      await fs.writeFile(path.join(local, name), bytes);
+      f.sftp.put(remote + '/' + name, bytes);
+    }
+    const partial = 'b.gooeshell.part';
+    await fs.writeFile(path.join(local, direction === 'upload' ? 'b' : partial), direction === 'upload' ? data : prefix);
+    f.sftp.put(remote + '/' + (direction === 'upload' ? partial : 'b'), direction === 'upload' ? prefix : data);
+    f.request.resume = false;
+    await assert.rejects(f.run(f.hash), /已存在/);
+    f.request.resume = true;
+    const wrong = Buffer.from(data); wrong[CHUNK] ^= 0xff;
+    f.sftp.put(remote + '/a', wrong);
+    await assert.rejects(f.run(f.hash), /不一致/);
+    assert.deepEqual(f.sftp.node(remote + '/a').bytes, wrong);
+    assert.deepEqual(await fs.readFile(path.join(local, 'a')), data);
+    assert.equal(f.sftp.handles.size, 0);
+    f.sftp.put(remote + '/a', data);
+    await f.run(f.hash);
+    assert.equal(f.info.done, 2 * data.length);
+    assert.equal(f.info.done, f.info.total);
+    assert.equal(f.samples.find(value => value.state === 'transferring')?.done, data.length + prefix.length);
+    assert.deepEqual(f.sftp.node(remote + '/b').bytes, data);
+    assert.deepEqual(await fs.readFile(path.join(local, 'b')), data);
+    assert.ok(f.sftp.writes.every(write => write.path === remote + '/' + partial));
+    assert.ok(f.sftp.reads.every(read => read.checking || read.path === remote + '/b'));
+    assert.equal(f.sftp.handles.size, 0);
+  });
+
   test(`SHA256 ${direction} verifies full contents and resumed prefixes without SFTP verification reads`, async t => {
     const data = contents(8 * CHUNK + 37), prefix = data.subarray(0, 5 * CHUNK + 83);
     for (const existing of [undefined, prefix]) {

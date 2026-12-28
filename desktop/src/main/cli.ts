@@ -24,7 +24,7 @@ export async function cli(argv:string[],signal:AbortSignal,write:(value:string)=
   do{
     value=await callBridge(file,name,input,signal);write(JSON.stringify(value));
     if(!watch||value.state==='exited'||value.state==='unknown'||['completed','failed','cancelled'].includes(value.state))break;
-    if(name==='read_log')input.offset=value.nextOffset;
+    if(name==='read_log'){input.offset=value.nextOffset;input.cursor=value.cursor;}
     await delay(1000,undefined,{signal});
   }while(!signal.aborted);
   if(name==='run_command'||name==='read_task')return value.exitCode===null?2:Math.min(255,Math.max(0,value.exitCode));

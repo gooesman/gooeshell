@@ -1,5 +1,7 @@
 # GooeShell CLI
 
+使用 `bridge-status` 检查当前 CLI 和桌面端版本是否一致。使用 `read-log --watch` 时，CLI 会同时传递游标与字节偏移，日志轮转或截断后按服务端返回的新位置继续。
+
 CLI 是运行中桌面程序的轻量客户端，与 MCP 共用桥接、参数校验、现有 SSH 会话、登录身份和 sudo 管理，不另建一套凭据或 SSH 实现。先在**设置 → AI 与 MCP**启用桥接，点击**复制 CLI 命令**。不需要安装 Node.js。
 
 程序随附启动器：Windows 解压目录的 `resources/cli/gooeshell-cli.cmd`；macOS 应用内 `Contents/Resources/cli/gooeshell-cli`；Linux 程序目录的 `resources/cli/gooeshell-cli`。AppImage 需解包后使用内部启动器，不依赖临时挂载目录的长期路径。

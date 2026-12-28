@@ -1,23 +1,43 @@
 const {app,dialog}=require('electron');
-const {promises:fs,mkdirSync}=require('node:fs');
+const {promises:fs,mkdirSync,existsSync}=require('node:fs');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
 const dir=process.env.GOOESHELL_UPDATE_FIXTURE;
 if(!dir||!path.isAbsolute(dir)||!path.basename(dir).startsWith('update-electron-'))throw new Error('Isolated fixture directory required');
-mkdirSync(path.join(dir,'data'),{recursive:true});app.setPath('userData',path.join(dir,'data'));app.setVersion('1.4.1');
+const updated=existsSync(path.join(__dirname,'fixture.txt'));
+mkdirSync(path.join(dir,'data'),{recursive:true});app.setPath('userData',path.join(dir,'data'));app.setVersion(updated?'9.9.9':'1.4.1');
 const assetName='GooeShell-9.9.9-win-x64.zip';
 const archive=path.join(dir,'fixture.zip'),download=path.join(dir,assetName);
 const root='https://github.com/gooesman/gooeshell/releases';
 dialog.showSaveDialog=async()=>({canceled:false,filePath:download});
 dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});
+let cancelled=false;
+dialog.showMessageBoxSync=(_win,options)=>{cancelled=options.title==='未保存的修改';return 0;};
 let window;
 const evalJs=code=>window.webContents.executeJavaScript(code);
 const call=(method,...args)=>evalJs(`window.gooeshell[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
 async function run(){
+ if(updated){
+  await fs.writeFile(path.join(dir,'new-window-loaded'),app.getVersion());
+  setTimeout(()=>app.quit(),500);
+  return;
+ }
+ if(existsSync(path.join(dir,'install-started')))throw new Error('Unexpected rollback to the original fixture');
  const payload=await fs.readFile(archive),asset={name:assetName,state:'uploaded',size:payload.length,digest:'sha256:'+createHash('sha256').update(payload).digest('hex'),browser_download_url:root+'/download/v9.9.9/'+assetName};
  global.fetch=async url=>String(url).includes('api.github.com')?new Response(JSON.stringify({tag_name:'v9.9.9',draft:false,prerelease:false,html_url:root+'/tag/v9.9.9',assets:[asset]})):new Response(payload);
  await call('checkUpdate');await call('downloadUpdate',assetName);
  if(!app.isPackaged)throw new Error('Expected a packaged Electron application');
+ await call('editorState',{dirty:true,busy:false});
+ await call('installUpdate');
+ if(!cancelled)throw new Error('Expected unsaved editor confirmation');
+ for(let i=0;i<300;i++){
+  const stages=(await fs.readdir(dir)).filter(name=>name.startsWith('.gooeshell-update-'));
+  const helpers=(await fs.readdir(path.join(dir,'data','updates'))).filter(name=>name.endsWith('.cmd'));
+  if(!stages.length&&!helpers.length)break;
+  if(i===299)throw new Error('Cancelled update left staging files: '+[...stages,...helpers].join(', '));
+  await new Promise(resolve=>setTimeout(resolve,50));
+ }
+ await call('editorState',{dirty:false,busy:false});
  await fs.writeFile(path.join(dir,'install-started'),'yes');
  void call('installUpdate').catch(async error=>{if(!window.isDestroyed()){await fs.writeFile(path.join(dir,'error.txt'),error.stack||String(error));app.exit(1);}});
 }

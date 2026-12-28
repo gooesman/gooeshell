@@ -437,6 +437,17 @@ async function run() {
   assert.equal(await metricText('transfer-origin'), 'MCP');
   assert.match(await metricText('transfer-connection'), /测试服务器 A\s*→\s*本地/);
   assert.match(await metricText('transfer-eta'), /10\s*秒/);
+  assert.match(await evaluate("document.querySelector('.transfer-summary').textContent"), /1.0 KB\/s/);
+  await click('暂停队列', '.transfer-area');
+  await click('继续队列', '.transfer-area');
+  assert.deepEqual((await mutationCalls('pauseTransfers')).map(c => c.request.paused), [true, false]);
+  await fill('.transfer-search input', 'METRICS-Transfer');
+  assert.equal(await evaluate("document.querySelectorAll('.transfer-row').length"), 1);
+  await evaluate(`(() => {const x=document.querySelector('.transfer-tools select'); x.value='manual'; x.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(() => evaluate('!document.querySelector(".transfer-row")'), 'origin filter');
+  await evaluate(`(() => {const x=document.querySelector('.transfer-tools select'); x.value=''; x.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await evaluate(`(() => {const x=document.querySelector('.transfer-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'');x.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await until(() => evaluate("document.querySelectorAll('.transfer-row').length > 1"), 'reset filters');
   assert.equal(await evaluate(`(() => { const metrics = document.querySelector(${JSON.stringify(transferRow(metricsId) + ' .transfer-metrics')}); return !!metrics?.querySelector('.transfer-speed') && !!metrics?.querySelector('.transfer-eta'); })()`), true);
   const stopsBeforeClose = (await mutationCalls('cancelTransfer')).length;
   await click('关闭传输管理');
@@ -462,7 +473,8 @@ async function run() {
   assert(await evaluate(`(() => {
     const panel = document.querySelector('.transfer-area').getBoundingClientRect();
     const row = document.querySelector(${JSON.stringify(transferRow(metricsId))});
-    return panel.left >= 0 && panel.right <= innerWidth && panel.top >= 0 && panel.bottom <= innerHeight &&
+    return document.querySelector('.transfer-search input').getBoundingClientRect().width > 160 &&
+      panel.left >= 0 && panel.right <= innerWidth && panel.top >= 0 && panel.bottom <= innerHeight &&
       ['origin','connection','speed','eta'].every(name => {
         const box = row.querySelector('.transfer-' + name).getBoundingClientRect();
         return box.width > 0 && box.height > 0 && box.left >= panel.left && box.right <= panel.right && box.top >= panel.top && box.bottom <= panel.bottom;
@@ -533,6 +545,13 @@ async function run() {
   assert.equal(await evaluate(visible('.context-menu')), false);
   assert.equal(await evaluate(visible(transferRow(metricsId))), true);
   assert.deepEqual((await mutationCalls('showInFolder')).map(call => call.request.path), [downloadDir + '\\renamed.txt']);
+  await context(transferRow(metricsId));
+  await click('复制本地路径', '.context-menu');
+  assert.equal((await mutationCalls('writeClipboard')).at(-1).request.text, downloadDir + '\\renamed.txt');
+  await mouse('.transfer-tools input[type=checkbox]');
+  await until(() => evaluate("JSON.parse(localStorage.getItem('gooeshell.download-history.v1') || '[]').some(t=>t.id==='fixture-metrics-transfer' && !t.source)"), 'opt in to local history');
+  await mouse('.transfer-tools input[type=checkbox]');
+  await until(() => evaluate("localStorage.getItem('gooeshell.download-history.v1') === null"), 'disable history');
   const packedDownloadRow = transferRow(queuedIds.at(-1));
   await mouse(packedDownloadRow + ' button[aria-haspopup="menu"]');
   await click('打开所在文件夹', '.context-menu');
@@ -598,6 +617,13 @@ async function run() {
   assert.equal((await mutationCalls('cancelTransfer')).filter(call => call.request.id === rejectedId).length, 2);
   assert.equal((await mutationCalls('removeFile')).length, removesBeforeTaskActions);
   result.checks.failedTaskCancellationKeepsRow = true;
+  phase = 'multi-select removes finished records without touching files';
+  for (const id of [metricsId, queuedIds[0]]) {
+    await evaluate(`document.querySelector(${JSON.stringify(transferRow(id) + ' input[type=checkbox]')}).click()`);
+  }
+  await click('删除记录 (2)', '.transfer-area');
+  for (const id of [metricsId, queuedIds[0]]) assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(transferRow(id))}))`), false);
+  assert.equal((await mutationCalls('removeFile')).length, removesBeforeTaskActions);
   await click('关闭传输管理');
 
   phase = 'per terminal directory tracking';

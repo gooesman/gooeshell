@@ -1,6 +1,9 @@
 import {z} from 'zod';
 
+export const packageVersion:string=require('../../package.json').version;
+
 const connectionText=z.string().trim().min(1).max(255).regex(/^[^\x00-\x1f\x7f]+$/);
+const transferSource = z.string().min(1).max(2048).refine(value => !value.includes('\0'));
 const connectionEndpoint=z.strictObject({
   host:connectionText,port:z.number().int().min(1).max(65535).default(22),username:connectionText.optional(),
   auth:z.enum(['password','key','agent']).default('password'),privateKeyPath:z.string().trim().min(1).max(2048).regex(/^[^\x00-\x1f\x7f]+$/).optional(),
@@ -65,16 +68,16 @@ export const mcpTools = {
     schema:z.strictObject({sessionId:z.string().min(1).max(255),path:z.string().min(1).max(2048).startsWith('/'),expectedRevision:z.string().regex(/^v1:[a-f0-9]{64}$/),oldText:z.string().min(1).max(131072),newText:z.string().max(131072),encoding:z.enum(['utf8','utf8-bom','utf16le','utf16be','gb18030','big5']).optional()}),readOnly:false,
   },
   transfer_file: {
-    description:'Start a local upload/download using GooeShell SFTP with resumable content verification. Absolute source/destinationDir paths, no sudo. Returns transferId; use read_transfer/stop_transfer. This operation transfers data through this computer.',
-    schema:z.strictObject({sessionId:z.string().min(1).max(255),direction:z.enum(['upload','download']),source:z.string().min(1).max(2048),destinationDir:z.string().min(1).max(2048),resume:z.boolean().default(true),mode:z.enum(['direct','archive']).default('direct')}),readOnly:false,
+    description:'Start a local upload/download using GooeShell SFTP with resumable content verification. Absolute source/destinationDir paths, no sudo. Supply one source for transferId or up to 100 distinct sources as an array for transferIds in input order; use read_transfer/stop_transfer. This operation transfers data through this computer.',
+    schema:z.strictObject({sessionId:z.string().min(1).max(255),direction:z.enum(['upload','download']),source:z.union([transferSource,z.array(transferSource).min(1).max(100).refine(items=>new Set(items).size===items.length)]),destinationDir:z.string().min(1).max(2048),resume:z.boolean().default(true),mode:z.enum(['direct','archive']).default('direct')}),readOnly:false,
   },
   transfer_between_servers: {
     description:'Start server-to-server transfer without routing file payload through this computer. Requires two live Linux SSH sessions, Python 3, rsync, rrsync and OpenSSH tools. auto tries push then reverse pull reachability; pull means target initiates SSH to source. Installs a task-limited, expiring SSH public key and revokes it afterwards. Preserves remote partials, verifies full SHA-256 and never overwrites an existing final destination. Returns transferId; read_transfer reports progress/route/speed; stop_transfer cancels.',
     schema:z.strictObject({sessionId:z.string().min(1).max(255),targetSessionId:z.string().min(1).max(255),source:z.string().max(2048).startsWith('/'),destinationDir:z.string().max(2048).startsWith('/'),route:z.enum(['auto','push','pull']).default('auto')}),readOnly:false,
   },
   list_transfers: {
-    description:'List active and recent transfers in the running GooeShell application, newest first. Each origin is mcp or manual. Optional sessionId matches either server endpoint. Use the returned transferId with read_transfer for details or wait_transfer for completion.',
-    schema:z.strictObject({sessionId:z.string().min(1).max(255).optional()}),readOnly:true,
+    description:'List active and recent transfers, newest first. Optional sessionId matches either server endpoint. Pass transferIds from a batch to get {transfers,missing,completed,failed,cancelled,active,done,total,bytesPerSecond}. Total bytes are null while sizes are unknown or records are missing.',
+    schema:z.strictObject({sessionId:z.string().min(1).max(255).optional(),transferIds:z.array(z.string().uuid()).min(1).max(100).optional()}),readOnly:true,
   },
   read_transfer: {
     description:'Read transfer state, byte progress, bytesPerSecond and verification stage. Estimate remaining transfer seconds as (total-done)/bytesPerSecond when positive; verification takes additional time. Recent 200 tasks are kept while GooeShell is running.',
@@ -94,6 +97,10 @@ export const mcpTools = {
       kind:z.enum(['transfer'],{error:'show_in_app 仅支持 kind=transfer。AI 活动面板已移除，请通过 run_command 的返回值查看命令结果，用 read_task 查看后台任务，用 read_log 读取日志。'}),
       transferId:z.string().uuid(),
     }),readOnly:false,
+  },
+  bridge_status: {
+    description:'Check the local GooeShell bridge and compare appVersion with adapterVersion without opening an SSH session. Older apps may report null for appVersion and versionMatch.',
+    schema:z.strictObject({}),readOnly:true,
   },
 };
 export type McpToolName = keyof typeof mcpTools;

@@ -153,7 +153,7 @@ pane=$(tmux list-panes -a -F '#{@gooeshell_mcp_task} #{pane_id}' | awk '$1 == "$
 tmux display-message -p -t "$pane" 'GOOESHELL_STATE #{window_id} #{pane_id} #{pane_dead} #{@gooeshell_mcp_exit_code} #{pane_dead_status} #{pane_dead_signal}'
 tmux capture-pane -p -J -S -${request.tailLines} -t "$pane"
 `;
-  const result=await executeBridgeChannel(client,command,encoding,signal,15000);
+  const result=await executeBridgeChannel(client,command,encoding,signal,15000,undefined,'taskTail');
   if(result.exitCode!==0)throw new Error(result.stderr.trim()||'无法读取后台任务');
   if(result.stdout.startsWith('GOOESHELL_PROCESS ')){
     let value:BridgeTaskResult;try{value=JSON.parse(result.stdout.slice('GOOESHELL_PROCESS '.length));}catch{throw new Error('后台任务状态无法识别');}

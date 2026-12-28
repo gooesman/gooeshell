@@ -10,7 +10,7 @@ import {parseMcpCall} from '../src/main/mcp-tools';
 test('CLI shares validation, follows refreshed descriptors and propagates command exit codes',async t=>{
   const base=path.resolve('test-output');await fs.mkdir(base,{recursive:true});const root=await fs.mkdtemp(path.join(base,'cli-'));
   const calls:any[]=[];let offset=0;
-  const bridge=new McpBridge(root,{command:process.execPath,args:[],env:{}},async(name,args)=>{calls.push({name,args});if(name==='wait_transfer')return{timedOut:true,state:'running'};if(name==='run_command')return{exitCode:7,stdout:'中文',stderr:'',signal:null,truncated:false};if(name==='read_log')return{output:'新增日志',nextOffset:++offset,cursor:'cursor',state:'exited'};return[{id:'fixture'}];},async()=>{});
+  const bridge=new McpBridge(root,{command:process.execPath,args:[],env:{}},async(name,args)=>{calls.push({name,args});if(name==='wait_transfer')return{timedOut:true,state:'running'};if(name==='run_command')return{exitCode:7,stdout:'中文',stderr:'',signal:null,truncated:false};if(name==='read_log')return{output:'新增日志',nextOffset:++offset,cursor:'cursor',state:offset===2?'exited':undefined};return[{id:'fixture'}];},async()=>{});
   t.after(()=>bridge.stop());await bridge.setEnabled(true);
   const output:string[]=[];const signal=new AbortController().signal;
   const params=path.join(root,'参数 with spaces.json');await fs.writeFile(params,'\uFEFF{"sessionId":"s","command":"uname -a"}');assert.equal(cliArguments(['run-command','@'+params]).input.command,'uname -a');
@@ -23,6 +23,10 @@ test('CLI shares validation, follows refreshed descriptors and propagates comman
   assert.throws(()=>parseMcpCall('read_log',{sessionId:'s',path:'/x',offset:-1}));
   await bridge.setEnabled(false);await bridge.setEnabled(true);
   assert.equal(await cli(['--bridge',bridge.file,'read-log','{"sessionId":"s","path":"/log"}','--watch'],signal,value=>output.push(value)),0);
+  assert.deepEqual(calls.filter(call=>call.name==='read_log').map(({args})=>[args.offset,args.cursor]),[[0,undefined],[1,'cursor']]);
+  assert.equal(await cli(['--bridge',bridge.file,'bridge-status'],signal,value=>output.push(value)),0);
+  const {version}=require('../package.json');
+  assert.deepEqual(JSON.parse(output.pop()!),{connected:true,appVersion:version,adapterVersion:version,versionMatch:true});
   assert(calls.every(call=>!('password' in call.args)));
   const child=spawn(process.execPath,['--import','tsx','src/main/cli.ts','--bridge',bridge.file,'run-command','{"sessionId":"s","command":"exit 7"}'],{windowsHide:true,stdio:['ignore','pipe','pipe']});
   let stdout='',stderr='';child.stdout.on('data',data=>stdout+=data);child.stderr.on('data',data=>stderr+=data);

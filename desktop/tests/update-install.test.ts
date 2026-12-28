@@ -8,12 +8,14 @@ import {execFileSync,spawn} from 'node:child_process';
 import {prepareWindowsUpdate,launchWindowsUpdate} from '../src/main/update-install';
 
 for(const detached of [false,true])test(`Windows update preserves the old version after the app exits (${detached?'detached':'attached'} helper)`,{skip:process.platform!=='win32',timeout:90000},async t=>{
- const base=path.join(process.cwd(),'.build');await fs.mkdir(base,{recursive:true});
+ const base=path.resolve('../.build');await fs.mkdir(base,{recursive:true});
  const root=await fs.mkdtemp(path.join(base,'update-test-中文 & ! % '));
  t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:200}));
  const old=path.join(root,'application'),source=path.join(root,'source'),data=path.join(root,'data'),archive=path.join(root,'update.zip');
  await fs.mkdir(path.join(old,'resources'),{recursive:true});await fs.mkdir(path.join(source,'resources'),{recursive:true});
- const quickExit=path.join(process.env.SystemRoot!,'System32','findstr.exe');
+ const quickExit=path.join(root,'fixture.exe');
+ const fixture='public class Fixture { public static int Main(){ return System.IO.File.Exists(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory,"crash")) ? 7 : 0; } }';
+ execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command','Add-Type -OutputType WindowsApplication -OutputAssembly $env:GOOESHELL_FIXTURE -TypeDefinition $env:GOOESHELL_TEST_SOURCE'],{windowsHide:true,env:{...process.env,GOOESHELL_FIXTURE:quickExit,GOOESHELL_TEST_SOURCE:fixture}});
  await fs.copyFile(quickExit,path.join(old,'GooeShell.exe'));await fs.copyFile(quickExit,path.join(source,'GooeShell.exe'));
  await fs.writeFile(path.join(old,'resources','app.asar'),'old');await fs.writeFile(path.join(source,'resources','app.asar'),'new');
  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command','Compress-Archive -Path (Join-Path $env:GOOESHELL_FIXTURE "*") -DestinationPath $env:GOOESHELL_ZIP'],{windowsHide:true,env:{...process.env,GOOESHELL_FIXTURE:source,GOOESHELL_ZIP:archive}});
@@ -38,14 +40,30 @@ for(const detached of [false,true])test(`Windows update preserves the old versio
   assert.equal(child.exitCode,null,'the simulated application is still running');
   assert.equal(await fs.readFile(path.join(old,'resources','app.asar'),'utf8'),'old');
   child.stdin!.end();await new Promise<void>(resolve=>child.once('exit',()=>resolve()));
-  assert.equal(await helperExit,0,await fs.readFile(plan.helper+'.log','utf8'));
+  // A legacy application that exits cleanly without confirming startup is left in place.
+  assert.equal(await helperExit,2,await fs.readFile(plan.helper+'.log','utf8'));
  }
  for(let attempt=0;attempt<300;attempt++){
-  try{if(await fs.readFile(path.join(old,'resources','app.asar'),'utf8')==='new')break;}catch{}
+  if((await fs.readFile(plan.helper+'.log','utf8')).includes('Update startup unconfirmed.'))break;
   await new Promise(resolve=>setTimeout(resolve,100));
  }
+ assert.match(await fs.readFile(plan.helper+'.log','utf8'),/Update startup unconfirmed/);
  assert.equal(await fs.readFile(path.join(old,'resources','app.asar'),'utf8'),'new',await fs.readFile(plan.helper+'.log','utf8'));
  assert.equal(await fs.readFile(path.join(plan.backup,'resources','app.asar'),'utf8'),'old');
+ if(!detached){
+  const failing={...plan,stage:path.join(root,'crashing-stage'),backup:path.join(root,'crash-backup')};
+  await fs.mkdir(path.join(failing.stage,'resources'),{recursive:true});
+  await fs.copyFile(quickExit,path.join(failing.stage,'GooeShell.exe'));
+  await fs.writeFile(path.join(failing.stage,'crash'),'');
+  await fs.writeFile(path.join(failing.stage,'resources','app.asar'),'broken');
+  const startup=launchWindowsUpdate(failing,999999,false);startup.ref();
+  const result=await new Promise<number|null>((resolve,reject)=>{startup.once('error',reject);startup.once('exit',resolve);});
+  assert.equal(result,1,await fs.readFile(plan.helper+'.log','utf8'));
+  assert.equal(await fs.readFile(path.join(old,'resources','app.asar'),'utf8'),'new');
+  assert.equal(await fs.readFile(path.join(plan.backup,'resources','app.asar'),'utf8'),'old');
+  assert.equal(await fs.readFile(path.join(failing.stage,'resources','app.asar'),'utf8'),'broken');
+  assert.match(await fs.readFile(path.join(data,'updates','last-error.txt'),'utf8'),/startup/i);
+ }
  const blockedStage=path.join(root,'blocked-stage'),blockedBackup=path.join(root,'existing-backup');
  await fs.mkdir(path.join(blockedStage,'resources'),{recursive:true});await fs.mkdir(blockedBackup);
  await fs.copyFile(quickExit,path.join(blockedStage,'GooeShell.exe'));await fs.writeFile(path.join(blockedStage,'resources','app.asar'),'next');

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X, Plus, RefreshCw, ArrowUp, FolderOpen, Upload, PanelBottom, Maximize, Settings2, Server, FileText, ChevronDown, ArrowUpDown, Minus, Square, Check, SquareTerminal } from 'lucide-react';
 import { api, isPreview } from './api';
 import { defaultSettings } from '../shared/defaults';
@@ -14,6 +14,7 @@ import LocalTerminalLauncher from './LocalTerminalLauncher';
 import { isSshSession, isLocalSession, sessionName, sessionEncoding, sessionAddress } from '../shared/sessions';
 import CommandSidebar from './CommandSidebar';
 import TransferWorkspace, { activeTransferStates } from './TransferWorkspace';
+import { downloadHistoryEnabled, readDownloadHistory, saveDownloadHistory } from './download-history';
 import { terminalBackground } from './terminal-theme';
 import { sameConnection } from '../shared/connections';
 import './workspace.css';
@@ -89,7 +90,9 @@ export default function App() {
   const [keyPush, setKeyPush] = useState<{ profile: HostProfile; credentials: CredentialUpdate } | null>(null);
   const [connection, setConnection] = useState<{ profile?: HostProfile; tabId?: string } | null>(null); const [connecting, setConnecting] = useState(false); const [connectionError, setConnectionError] = useState(''); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsPage, setSettingsPage] = useState<string | undefined>(); const [hostKeys, setHostKeys] = useState<Extract<AppEvent, { type: 'hostKey' }>[]>([]); const hostKey = hostKeys[0] || null;
   const [filesVisible, setFilesVisible] = useState(false); const [filesHeight, setFilesHeight] = useState(330); const [zen, setZen] = useState(false); const [terminalHeaderVisible, setTerminalHeaderVisible] = useState(true); const [sidebarCollapsed, setSidebarCollapsed] = useState(false); const [toasts, setToasts] = useState<Toast[]>([]); const [sudoTask, setSudoTask] = useState<SudoTask | null>(null); const [context, setContext] = useState<Context | null>(null); const [permissions, setPermissions] = useState<(FileTarget & {entry: FileEntry}) | null>(null);
-  const [transfers, setTransfers] = useState<TransferInfo[]>([]);
+  const [transfers, setTransfers] = useState<TransferInfo[]>(() => readDownloadHistory());
+  const [keepDownloads, setKeepDownloads] = useState(() => downloadHistoryEnabled());
+  const [queuePaused, setQueuePaused] = useState(false);
   const [transferPanel, setTransferPanel] = useState<{ focusRequest?: { id: string } } | null>(null);
   const transferButton = useRef<HTMLButtonElement>(null);
   const showFiles = filesVisible && !zen;
@@ -103,6 +106,10 @@ export default function App() {
   const transferActionLocks = useRef(new Set<string>());
   const deletedTransfers = useRef(new Set<string>());
   const transfersRef = useRef(transfers); transfersRef.current = transfers;
+  const downloadIds = keepDownloads ? transfers.filter(t => t.direction === 'download' && t.state === 'completed').slice(0, 100).map(t => t.id).join(',') : '';
+  useEffect(() => {
+    if (keepDownloads) saveDownloadHistory(true, transfersRef.current);
+  }, [keepDownloads, downloadIds]);
   const menuTransfer = transferMenu ? transfers.find(transfer => transfer.id === transferMenu.id) : undefined;
   useEffect(() => { setTransferMenu(null); }, [activeId]);
   const [following, setFollowing] = useState<Record<string, boolean>>({});
@@ -154,8 +161,8 @@ export default function App() {
     } catch (error) { notify(`无法${remove ? '删除' : '停止'}传输任务：${errorText(error)}`, true); }
     finally { transferActionLocks.current.delete(id); setBusyTransfers(previous => previous.filter(value => value !== id)); }
   };
-  const clearFinishedTransfers = () => {
-    const finished = new Set(transfersRef.current.filter(transfer => ['completed', 'cancelled'].includes(transfer.state)).map(transfer => transfer.id));
+  const clearFinishedTransfers = (ids?: Set<string>) => {
+    const finished = new Set(transfersRef.current.filter(t => ids ? ids.has(t.id) && !activeTransferStates.includes(t.state) : ['completed', 'cancelled'].includes(t.state)).map(t => t.id));
     for (const id of finished) { deletedTransfers.current.add(id); transferRequests.current.delete(id); }
     setTransfers(previous => previous.filter(transfer => !finished.has(transfer.id)));
     setTransferMenu(previous => previous && finished.has(previous.id) ? null : previous);
@@ -407,6 +414,8 @@ export default function App() {
     if (!deletedTransfers.current.has(id)) transferRequests.current.set(id, request);
   };
   const retryTransfer = async (transfer: TransferInfo) => {
+    if (transferActionLocks.current.has(transfer.id)) return;
+    transferActionLocks.current.add(transfer.id);
     const saved=transferRequests.current.get(transfer.id);
     try{
       if (transfer.direction === 'server') {
@@ -422,6 +431,17 @@ export default function App() {
         });
       }
     }catch(error){notify(errorText(error),true);}
+    finally { transferActionLocks.current.delete(transfer.id); }
+  };
+  const openTransferDirectory = (sessionId: string, directory: string) => {
+    closeTransfers();
+    setZen(false); setFilesVisible(true);
+    if (activeRef.current === sessionId) navigateFiles('remote', directory);
+    else {
+      remotePaths.current.set(sessionId, directory);
+      setFollowing(previous => ({ ...previous, [sessionId]: false }));
+      setActiveId(sessionId);
+    }
   };
   const receiveDrop = (side: Side, event: React.DragEvent) => { if (!remoteConnected) return; const data = event.dataTransfer.getData(dragMime); if (data) { try { const payload = JSON.parse(data) as { side: Side; paths: string[]; sessionId?: string }; if (payload.side === side) return; if (!['local', 'remote'].includes(payload.side) || !Array.isArray(payload.paths)) return; startTransfer(payload.side, payload.paths, payload.side === 'remote' ? payload.sessionId : undefined); } catch { notify('无法读取拖动的文件。', true); } } else if (side === 'remote') { const paths = Array.from(event.dataTransfer.files).map(file => api.pathForFile(file)).filter(Boolean); if (paths.length) void startTransfer('local', paths); } };
   const fileTarget = (side: Side): FileTarget => ({side, sessionId: side === 'remote' ? remoteSessionRef.current : '', basePath: listingsRef.current[side].path, connectionName: activeSsh ? `${activeSsh.profile.name} · ${activeSsh.profile.username}@${activeSsh.profile.host}:${activeSsh.profile.port}` : ''});
@@ -496,7 +516,18 @@ export default function App() {
     {transferPanel && <div className="transfer-popover" role="dialog" aria-label="传输管理">
       <TransferWorkspace transfers={transfers} busyIds={busyTransfers} onClose={() => { closeTransfers(); transferButton.current?.focus(); }}
         focusRequest={transferPanel.focusRequest} cancel={controlTransfer} retry={retryTransfer} context={showTransferMenu}
-        clearFinished={clearFinishedTransfers} />
+        clearFinished={clearFinishedTransfers} paused={queuePaused}
+        togglePause={async () => {
+          try { await api.pauseTransfers(!queuePaused); setQueuePaused(!queuePaused); }
+          catch (error) { notify(errorText(error), true); }
+        }}
+        keepDownloads={keepDownloads} toggleHistory={() => {
+          if (keepDownloads) {
+            saveDownloadHistory(false, []);
+            setTransfers(previous => previous.filter(t => !!t.sessionId));
+          }
+          setKeepDownloads(!keepDownloads);
+        }} />
     </div>}
     <section className="terminal-region" ref={terminalRegion}>{sessions.map(session => <div className={`terminal-instance${session.id !== activeId ? ' hidden' : ''}`} key={session.tabId || session.id} data-terminal-session={session.id} data-session-kind={session.kind || 'ssh'} data-active={session.id === activeId} style={{background:terminalBackground(settings.theme,settings.terminalPalette)}}><TerminalView session={session} settings={settings} active={session.id === activeId} disconnected={!!closed[session.id]} reconnecting={!!(isLocalSession(session) ? localManager.pending : manager.pending)[session.tabId || session.id]} reconnectError={(isLocalSession(session) ? localManager.errors : manager.reconnectErrors)[session.tabId || session.id]} onReconnect={() => void reopenSession(session)} onCancelReconnect={() => isLocalSession(session) ? localManager.cancel(session.tabId || session.id) : void manager.cancel(session.tabId || session.id)} onSudoPassword={isSshSession(session) ? () => void manager.sudo(session) : undefined} onCommandSender={registerCommandSender} onFontSizeChange={size => { const next = { ...settings, fontSize: size }; setSettings(next); void api.saveSettings(next).catch(e => notify(errorText(e), true)); }} /></div>)}{!active && <><ConnectionHome key={activeId} onContextMenu={(event, profile) => showConnectionMenu(event, profile, 'history')} history={history} showHistory={settings.showConnectionHistory} connectShortcut={shortcutLabel(settings.shortcuts.connect)} onCreate={() => showConnection()} onPick={profile => void manager.direct(profile, true, activeId)} />{initialError && <div className="form-error">{initialError}</div>}</>}</section><button className="zen-exit" onClick={() => setZen(false)}>退出专注模式 · {shortcutLabel(settings.shortcuts.zen)}</button>
     <><div className="splitter" hidden={!showFiles} role="separator" aria-label="调整文件管理高度" aria-orientation="horizontal" onPointerDown={resizeFiles} /><section id="file-manager" className="files-area" hidden={!showFiles} style={{ height: filesHeight }}><div className="files-section-bar"><span>文件管理</span><span className="muted">{active && isLocalSession(active) ? '本地文件' : '本地 ⇄ 远程'}</span><span className="toolbar-spacer" /><button type="button" className="files-collapse" title="收起文件管理" aria-label="收起文件管理" onClick={() => setFilesVisible(false)}><ChevronDown size={14} /><span>收起</span></button></div><div className="dual-files">{(['local', 'remote'] as const).map(side => <FilePane key={side} side={side} sessionId={fileSessionId} listing={side === 'local' ? local : remote} loading={loading[side]} error={fileErrors[side]} selected={selection[side]} connected={side === 'local' || remoteConnected} unavailableMessage={side === 'remote' && active && isLocalSession(active) ? '本地终端不使用远程文件。连接 SSH 服务器后可浏览远程目录。' : undefined} load={path => navigateFiles(side, path)} refresh={() => void loadFiles(side, listingsRef.current[side].path)} select={paths => setSelection(prev => ({ ...prev, [side]: paths }))} context={(event, entry) => showFileMenu(event, side, entry)} following={!!following[fileSessionId]} toggleFollow={toggleFollow} followStatus={followStatus[fileSessionId]} open={entry => openFile(side, entry)} drop={event => receiveDrop(side, event)} chooseFolder={async () => { try { const [path] = await api.chooseFiles({ directory: true, title: '选择本地目录' }); if (path) void loadFiles('local', path); } catch (e) { notify(errorText(e), true); } }} chooseUpload={() => void chooseUpload()} />)}</div></section></>
@@ -544,6 +575,22 @@ export default function App() {
           void api.showInFolder(menuTransfer.destination).catch(error => notify(errorText(error), true));
         }}>打开所在文件夹</button> :
         <button role="menuitem" disabled={busyTransfers.includes(menuTransfer.id) || ['completed', 'cancelled'].includes(menuTransfer.state)} onClick={() => { void controlTransfer(menuTransfer.id); setTransferMenu(null); }}>强制停止</button>}
+      {([true, false] as const).map(isSource => {
+        const value = isSource ? menuTransfer.source : menuTransfer.destination;
+        if (!value) return null;
+        const local = menuTransfer.direction === (isSource ? 'upload' : 'download');
+        const sessionId = !isSource && menuTransfer.direction === 'server' ? menuTransfer.targetSessionId! : menuTransfer.sessionId;
+        const label = local ? '本地' : menuTransfer.direction === 'server' ? isSource ? '来源' : '目标' : '远程';
+        const directory = !isSource && menuTransfer.destinationDir || parentPath(value, 'remote');
+        return <Fragment key={label}>
+          <button role="menuitem" title={value} onClick={() => {
+            setTransferMenu(null);
+            void api.writeClipboard(value).catch(error => notify(errorText(error), true));
+          }}>复制{label}路径</button>
+          {!local && directory && sessions.some(item => item.id === sessionId && isSshSession(item)) && !closed[sessionId] &&
+            <button role="menuitem" onClick={() => openTransferDirectory(sessionId, directory)}>打开{label}目录</button>}
+        </Fragment>;
+      })}
       <button role="menuitem" disabled={busyTransfers.includes(menuTransfer.id)} onClick={() => { void controlTransfer(menuTransfer.id, true); setTransferMenu(null); }}>删除任务</button>
     </FileContextMenu>}
     {context && <FileContextMenu x={context.x} y={context.y} close={() => setContext(null)}>

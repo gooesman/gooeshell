@@ -32,7 +32,7 @@
   flex-shrink: 0;
   gap: 7px;
 }
-.transfer-header { padding: 9px 10px 0 16px; }
+.transfer-header { padding: 9px 10px 0 16px; flex-wrap: wrap; }
 .transfer-header h2 { margin: 0 auto 0 0; font-size: 15px; font-weight: 600; }
 .transfer-filters {
   gap: 20px;
@@ -51,6 +51,40 @@
 .transfer-filters button:hover, .transfer-clear:enabled:hover { color: var(--text); }
 .transfer-filters span { font: 11px var(--mono); }
 .transfer-clear { color: var(--text-muted); padding: 7px; }
+.transfer-tools, .transfer-tools label, .transfer-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.transfer-tools { padding: 8px 16px 2px; gap: 12px; }
+.transfer-tools .transfer-search, .transfer-tools select {
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: inherit;
+}
+.transfer-tools .transfer-search { flex: 1; min-width: 0; }
+.transfer-tools select { flex: none; width: auto; }
+.transfer-tools .transfer-search svg { flex-shrink: 0; }
+.transfer-search:focus-within { border-color: var(--border-strong); }
+.transfer-tools .transfer-search input {
+  flex: 1; min-width: 0; border: none; padding: 0; font: inherit; background: transparent; outline: none;
+}
+.transfer-tools input[type=checkbox], .transfer-file input[type=checkbox] {
+  width: 13px; height: 13px; margin: 0; flex-shrink: 0; cursor: pointer; accent-color: var(--text);
+}
+.transfer-summary {
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
 .transfer-list { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .transfer-row {
   display: grid;
@@ -115,6 +149,8 @@
 @media (prefers-reduced-motion:reduce) { .transfer-progress.indeterminate>span { animation:none; opacity:.6; } }
 
 @container transfers (max-width: 430px) {
+  .transfer-tools { flex-wrap: wrap; padding-inline: 10px; gap: 6px; }
+  .transfer-tools .transfer-search { flex-basis: 135px; }
   .transfer-header, .transfer-filters, .transfer-row { padding-inline: 10px; }
   .transfer-filters { gap: 10px; }
   .transfer-row { column-gap: 6px; }

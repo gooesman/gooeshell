@@ -10,6 +10,52 @@ import {McpBridge} from '../src/main/mcp-bridge';
 import {callBridge} from '../src/main/bridge-client';
 import {GOOESHELL_MCP_INSTRUCTIONS} from '../src/shared/mcp-instructions';
 
+test('waiting transfers and commands have separate bounded slots with transfer controls available',async t=>{
+  const base=path.resolve('test-output');await fs.mkdir(base,{recursive:true});const root=await fs.mkdtemp(path.join(base,'mcp-slots-'));
+  const pending:Array<()=>void>=[];
+  const bridge=new McpBridge(root,{command:process.execPath,args:[],env:{}},async(name,_args,signal)=>{
+    if(name==='wait_transfer'||name==='run_command')await new Promise<void>(resolve=>{
+      pending.push(resolve);signal.addEventListener('abort',()=>resolve(),{once:true});
+    });
+    return name;
+  },async()=>{});
+  t.after(async()=>{await bridge.stop();await fs.rm(root,{recursive:true,force:true});});
+  await bridge.setEnabled(true);
+  const {port,token}=JSON.parse(await fs.readFile(bridge.file,'utf8'));
+  const transfer={transferId:'12345678-1234-4234-8234-123456789abc'};
+  const request=async(tool:string,args:unknown={})=>{
+    const result=await fetch(`http://127.0.0.1:${port}/call`,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({tool,arguments:args}),signal:AbortSignal.timeout(5000)});
+    await result.text();return result.status;
+  };
+  const requests:Promise<number>[]=[];
+  for(const [tool,args] of [['wait_transfer',transfer],['run_command',{sessionId:'s',command:'hold'}]] as const){
+    for(let i=0;i<8;i++)requests.push(request(tool,args).catch(()=>0));
+    const deadline=Date.now()+3000;
+    while(pending.length<requests.length){assert.ok(Date.now()<deadline);await new Promise(resolve=>setTimeout(resolve,10));}
+    assert.equal(await request(tool,args),429);
+    assert.equal(await request('list_sessions'),200);
+    assert.equal(await request('stop_transfer',transfer),200);
+  }
+  for(const release of pending)release();
+  assert.deepEqual(await Promise.all(requests),Array(16).fill(200));
+});
+
+test('bridge_status distinguishes matching, mismatched and legacy bridges without masking failures',async t=>{
+  const base=path.resolve('test-output');await fs.mkdir(base,{recursive:true});const root=await fs.mkdtemp(path.join(base,'mcp-status-'));
+  const bridge=new McpBridge(root,{command:process.execPath,args:[],env:{}},async()=>assert.fail('diagnostics must not reach SSH'),async()=>{});
+  t.after(async()=>{await bridge.stop();await fs.rm(root,{recursive:true,force:true});});
+  const status=()=>callBridge(bridge.file,'bridge_status',{},new AbortController().signal);
+  await bridge.setEnabled(true);
+  const {version}=require('../package.json');
+  assert.deepEqual(await status(),{connected:true,appVersion:version,adapterVersion:version,versionMatch:true});
+  const response=t.mock.method(globalThis,'fetch',async()=>Response.json({value:{appVersion:'0.1.0'}}));
+  assert.deepEqual(await status(),{connected:true,appVersion:'0.1.0',adapterVersion:version,versionMatch:false});
+  response.mock.mockImplementation(async()=>Response.json({error:'不支持的 MCP 操作'},{status:400}));
+  assert.deepEqual(await status(),{connected:true,appVersion:null,adapterVersion:version,versionMatch:null});
+  response.mock.mockImplementation(async()=>Response.json({error:'MCP 访问未授权'},{status:403}));
+  await assert.rejects(status(),/未授权/);
+});
+
 test('show_in_app publishes a flat transfer schema and explains removed AI views',async t=>{
   const base=path.resolve('test-output');await fs.mkdir(base,{recursive:true});const root=await fs.mkdtemp(path.join(base,'mcp-show-schema-'));
   const views:unknown[]=[];
@@ -60,8 +106,8 @@ test('MCP stdio bridge authenticates locally, validates calls and revokes in-fli
   await client.connect(transport);
   assert.equal(client.getInstructions(),GOOESHELL_MCP_INSTRUCTIONS,'the MCP initialize handshake supplies the full guide');
   const tools=(await client.listTools()).tools;
-  assert.deepEqual(tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app']);
-  for(const name of ['list_tasks','list_transfers','wait_transfer']){
+  assert.deepEqual(tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app','bridge_status']);
+  for(const name of ['list_tasks','list_transfers','wait_transfer','bridge_status']){
     assert.equal(tools.find(tool=>tool.name===name)?.annotations?.readOnlyHint,true,name);
     assert.ok(GOOESHELL_MCP_INSTRUCTIONS.includes(name),name);
   }

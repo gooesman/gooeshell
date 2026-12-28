@@ -1,5 +1,5 @@
 import {promises as fs} from 'node:fs';
-import {parseMcpCall} from './mcp-tools';
+import {packageVersion,parseMcpCall} from './mcp-tools';
 
 /** Shared transport for MCP and CLI. Re-read on every call after a GUI restart. */
 export async function callBridge(file:string,name:string,args:unknown,signal:AbortSignal):Promise<unknown>{
@@ -20,6 +20,12 @@ export async function callBridge(file:string,name:string,args:unknown,signal:Abo
     throw error;
   });
   const result=await response.json() as {value?:unknown;error?:string};
-  if(!response.ok)throw new Error(result.error||'桥接操作失败');
+  const legacy=name==='bridge_status'&&response.status===400&&result.error==='不支持的 MCP 操作';
+  if(!response.ok&&!legacy)throw new Error(result.error||'桥接操作失败');
+  if(name==='bridge_status'){
+    const appVersion=legacy?null:(result.value as {appVersion?:string})?.appVersion;
+    if(appVersion!==null&&typeof appVersion!=='string')throw new Error('桥接版本信息无效');
+    return{connected:true,appVersion,adapterVersion:packageVersion,versionMatch:appVersion===null?null:appVersion===packageVersion};
+  }
   return result.value;
 }

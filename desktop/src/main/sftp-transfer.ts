@@ -51,9 +51,9 @@ function entryName(name: string, local = false): string {
   return name;
 }
 
-async function localExists(name: string): Promise<boolean> {
-  try { await fs.lstat(name); return true; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+async function localStat(name: string): Promise<LocalStats | undefined> {
+  try { return await fs.lstat(name); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
 }
 
 export async function remoteClose(sftp: SFTPWrapper, handle: Buffer): Promise<void> {
@@ -104,9 +104,10 @@ async function localWrite(handle: FileHandle, buffer: Buffer, position: number, 
   }
 }
 
+type PausePoint = () => Promise<void> | undefined;
 async function downloadContents(
   local: FileHandle, sftp: SFTPWrapper, remote: Buffer, offset: number, size: number,
-  signal: AbortSignal, transferred: (bytes: number) => void, committed: (position: number) => void,
+  signal: AbortSignal, transferred: (bytes: number) => void, committed: (position: number) => void, pausePoint?: PausePoint,
 ): Promise<void> {
   type Slot = { position: number; length: number; buffer: Buffer; ready: Promise<void> };
   const pending: Slot[] = [], stop = new AbortController();
@@ -133,6 +134,8 @@ async function downloadContents(
     while (pending.length) {
       const slot = pending.shift()!;
       await slot.ready;
+      const paused = pausePoint?.();
+      if (paused) await paused;
       cancelled(signal);
       if (failed) throw failure;
       await localWrite(local, slot.buffer, slot.position, slot.length);
@@ -177,8 +180,9 @@ async function compare(
   cancelled(signal);
 }
 
+class VerificationMismatch extends Error {}
 function mismatch(): Error {
-  return new Error('已有内容或校验内容不一致，保留 .gooeshell.part；请改用新目标或检查源文件');
+  return new VerificationMismatch('已有内容或校验内容不一致，保留 .gooeshell.part；请改用新目标或检查源文件');
 }
 
 async function localHash(local: FileHandle, length: number, signal: AbortSignal, update: (done: number) => void): Promise<string> {
@@ -256,6 +260,32 @@ async function verify(
 
 interface Item { source: string; destination: string; directory: boolean; size: number; }
 
+async function verifyPublished(
+  sftp: SFTPWrapper, item: Item, uploading: boolean, signal: AbortSignal, info: TransferInfo,
+  emit: (force?: boolean) => void, remoteHash?: RemoteTransferHash,
+): Promise<void> {
+  const localPath = uploading ? item.source : item.destination;
+  const remotePath = uploading ? item.destination : item.source;
+  const local = await fs.open(localPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+  let remote: Buffer | undefined;
+  try {
+    remote = await sftpCall<Buffer>(cb => sftp.open(remotePath, 'r', cb));
+    const verified = await verify(local, sftp, remote, remotePath, item.size, signal, info, emit, 'resume', remoteHash);
+    const left = verified?.localAfter ?? await local.stat();
+    const right = verified?.remoteAfter ?? await sftpCall<Stats>(cb => sftp.fstat(remote!, cb));
+    const [localNow, remoteNow] = await Promise.all([fs.lstat(localPath), remoteStat(sftp, remotePath)]);
+    if (!left.isFile() || !right.isFile() || left.size !== item.size || right.size !== item.size
+      || !localNow.isFile() || localNow.ino !== left.ino || localNow.dev !== left.dev || localNow.ctimeMs !== left.ctimeMs
+      || !remoteNow?.isFile() || remoteNow.size !== item.size || remoteNow.mtime !== right.mtime) throw mismatch();
+  } catch (error) {
+    if (error instanceof VerificationMismatch) throw new Error(`已有文件内容不一致，不会覆盖：${item.destination}`);
+    throw error;
+  } finally {
+    if (remote) await remoteClose(sftp, remote).catch(() => undefined);
+    await local.close();
+  }
+}
+
 async function plan(sftp: SFTPWrapper, request: TransferRequest, signal: AbortSignal): Promise<Item[]> {
   const items: Item[] = [];
   const add = (item: Item) => {
@@ -311,44 +341,66 @@ async function plan(sftp: SFTPWrapper, request: TransferRequest, signal: AbortSi
 export async function performSftpTransfer(
   sftp: SFTPWrapper, request: TransferRequest, info: TransferInfo,
   signal: AbortSignal, emit: (force?: boolean) => void, endpointKey: string,
-  remoteHash?: RemoteTransferHash,
+  remoteHash?: RemoteTransferHash, pausePoint?: PausePoint,
 ): Promise<void> {
   trackSftp(sftp);
   const progress = new TransferProgress(info, emit, signal);
+  const uploading = request.direction === 'upload';
+  const reserved = new Set<string>();
+  const reserve = (target: string) => {
+    const key = uploading ? `remote:${endpointKey}:${target}` : `local:${process.platform === 'win32' ? target.toUpperCase() : target}`;
+    if (reserved.has(key)) throw new Error(`目录内目标路径冲突：${target}`);
+    if (activeTargets.has(key)) throw new Error('另一个任务正在写入同一目标，请等待该任务结束');
+    reserved.add(key); activeTargets.add(key);
+  };
   try {
     progress.phase('checking');
     const items = await plan(sftp, request, signal);
     info.total = validateSize(items.reduce((sum, item) => sum + item.size, 0));
     if (items[0]) info.destination = items[0].destination;
+    // Reserve both names before writing anything. Downloads share one local namespace across servers.
+    for (const item of items) {
+      reserve(item.destination);
+      if (!item.directory) reserve(`${item.destination}.gooeshell.part`);
+    }
     emit(true);
     for (const item of items) {
       cancelled(signal);
+      const paused = pausePoint?.();
+      if (paused) { await paused; cancelled(signal); }
       if (item.directory) {
         if (request.direction === 'upload') {
           const existing = await remoteStat(sftp, item.destination);
           if (existing && !existing.isDirectory()) throw new Error(`目标不是目录：${item.destination}`);
           if (!existing) await new Promise<void>((resolve, reject) => sftp.mkdir(item.destination, { mode: 0o755 }, error => error ? reject(error) : resolve()));
         } else {
-          if (await localExists(item.destination)) {
-            const existing = await fs.lstat(item.destination);
+          const existing = await localStat(item.destination);
+          if (existing) {
             if (!existing.isDirectory() || existing.isSymbolicLink()) throw new Error(`本地目标不是普通目录：${item.destination}`);
           } else await fs.mkdir(item.destination);
         }
         continue;
       }
-      const targetKey = `${endpointKey}:${request.direction}:${item.destination}`;
-      if (activeTargets.has(targetKey)) throw new Error('另一个任务正在写入同一目标，请等待该任务结束');
-      activeTargets.add(targetKey);
-      try {
-        if (request.direction === 'upload') await upload(sftp, item, request.resume, info, signal, emit, progress, remoteHash);
-        else await download(sftp, item, request.resume, info, signal, emit, progress, remoteHash);
-      } finally { activeTargets.delete(targetKey); }
+      const existing = uploading ? await remoteStat(sftp, item.destination) : await localStat(item.destination);
+      if (existing) {
+        if (!request.resume || !items[0].directory || !existing.isFile() || existing.isSymbolicLink()) {
+          throw new Error(`目标文件已存在，不会覆盖：${item.destination}`);
+        }
+        if (existing.size !== item.size) throw new Error(`已有文件大小不一致，不会覆盖：${item.destination}`);
+        progress.phase('checking');
+        await verifyPublished(sftp, item, uploading, signal, info, emit, remoteHash);
+        cancelled(signal);
+        info.done += item.size; emit();
+      } else if (uploading) await upload(sftp, item, request.resume, info, signal, emit, progress, remoteHash, pausePoint);
+      else await download(sftp, item, request.resume, info, signal, emit, progress, remoteHash, pausePoint);
     }
-  } finally { progress.dispose(); }
+  } finally {
+    for (const key of reserved) activeTargets.delete(key);
+    progress.dispose();
+  }
 }
 
-async function upload(sftp: SFTPWrapper, item: Item, resume: boolean, info: TransferInfo, signal: AbortSignal, emit: (force?: boolean) => void, progress: TransferProgress, remoteHash?: RemoteTransferHash): Promise<void> {
-  if (await remoteStat(sftp, item.destination)) throw new Error(`目标文件已存在，不会覆盖：${item.destination}`);
+async function upload(sftp: SFTPWrapper, item: Item, resume: boolean, info: TransferInfo, signal: AbortSignal, emit: (force?: boolean) => void, progress: TransferProgress, remoteHash?: RemoteTransferHash, pausePoint?: PausePoint): Promise<void> {
   const partial = `${item.destination}.gooeshell.part`;
   const existing = await remoteStat(sftp, partial);
   if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error('远程 .part 不是普通文件');
@@ -369,6 +421,8 @@ async function upload(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tran
     progress.phase('transferring');
     const buffer = Buffer.allocUnsafe(CHUNK);
     for (let position = offset; position < before.size;) {
+      const paused = pausePoint?.();
+      if (paused) await paused;
       cancelled(signal);
       const count = Math.min(CHUNK, before.size - position);
       if (await localRead(local, buffer, position, count) !== count) throw new Error('本地源文件提前结束，保留 .part');
@@ -392,10 +446,9 @@ async function upload(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tran
   }
 }
 
-async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: TransferInfo, signal: AbortSignal, emit: (force?: boolean) => void, progress: TransferProgress, remoteHash?: RemoteTransferHash): Promise<void> {
-  if (await localExists(item.destination)) throw new Error(`目标文件已存在，不会覆盖：${item.destination}`);
+async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: TransferInfo, signal: AbortSignal, emit: (force?: boolean) => void, progress: TransferProgress, remoteHash?: RemoteTransferHash, pausePoint?: PausePoint): Promise<void> {
   const partial = `${item.destination}.gooeshell.part`;
-  const existing = await localExists(partial) ? await fs.lstat(partial) : undefined;
+  const existing = await localStat(partial);
   if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error('本地 .part 不是普通文件');
   if (existing && !resume) throw new Error('已有 .gooeshell.part；请选择“校验后续传”，或改用新目标');
   const offset = existing ? validateSize(existing.size) : 0;
@@ -413,7 +466,7 @@ async function download(sftp: SFTPWrapper, item: Item, resume: boolean, info: Tr
     const completedBefore = info.done;
     info.done += offset; progress.phase('transferring');
     await downloadContents(local, sftp, remote, offset, before.size, signal,
-      bytes => progress.transferred(bytes), position => { info.done = completedBefore + position; emit(); });
+      bytes => progress.transferred(bytes), position => { info.done = completedBefore + position; emit(); }, pausePoint);
     progress.phase('checking');
     await local.sync();
     const verified = await verify(local, sftp, remote, item.source, before.size, signal, info, emit, 'final', remoteHash);

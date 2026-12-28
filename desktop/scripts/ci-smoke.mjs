@@ -196,7 +196,10 @@ try {
   const instructions=mcpClient.getInstructions()||'';
   assert.match(instructions,/start_task[\s\S]*read_task[\s\S]*read_log[\s\S]*show_in_app（kind=transfer/,'Packaged MCP must explain task, log and transfer tools');
   assert.doesNotMatch(instructions,/kind=(activity|task|log)/,'Packaged MCP must not direct clients to the removed activity panel');
-  assert.deepEqual((await mcpClient.listTools()).tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app']);
+  assert.deepEqual((await mcpClient.listTools()).tools.map(tool=>tool.name),['list_connections','list_sessions','list_connection_options','create_connection','connect','run_command','start_task','list_tasks','read_task','stop_task','read_log','read_remote_text','write_remote_text','edit_remote_text','transfer_file','transfer_between_servers','list_transfers','read_transfer','wait_transfer','stop_transfer','show_in_app','bridge_status']);
+  const bridgeStatus=await mcpClient.callTool({name:'bridge_status',arguments:{}});
+  assert.equal(bridgeStatus.isError,undefined);
+  assert.deepEqual(JSON.parse(bridgeStatus.content[0].text),{connected:true,appVersion:version,adapterVersion:version,versionMatch:true});
   const mcpConnections=await mcpClient.callTool({name:'list_connections',arguments:{}});
   assert.equal(mcpConnections.isError,undefined);assert.deepEqual(JSON.parse(mcpConnections.content[0].text),[]);
   const sessions=await mcpClient.callTool({name:'list_sessions',arguments:{}});
@@ -206,8 +209,8 @@ try {
   const descriptorFile=mcpEnabled.result.value.config.args[1];
   phase('exercise packaged CLI and remote helper');
   const cliScript=mcpEnabled.result.value.config.args[0].replace(/mcp-stdio\.js$/,'cli.js');
-  const cliResult=await new Promise((resolve,reject)=>execFile(nodeExecutable,[cliScript,'--bridge',descriptorFile,'list-sessions'],{env:{...env,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,timeout:15000,maxBuffer:65536},(error,stdout,stderr)=>error?reject(new Error(stderr||error.message)):resolve(JSON.parse(stdout))));
-  assert.deepEqual(cliResult,[]);
+  const cliResult=await new Promise((resolve,reject)=>execFile(nodeExecutable,[cliScript,'--bridge',descriptorFile,'bridge-status'],{env:{...env,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,timeout:15000,maxBuffer:65536},(error,stdout,stderr)=>error?reject(new Error(stderr||error.message)):resolve(JSON.parse(stdout))));
+  assert.deepEqual(cliResult,{connected:true,appVersion:version,adapterVersion:version,versionMatch:true});
   await fs.access(mcpEnabled.result.value.cliPath);
   if(target!=='win')await fs.access(mcpEnabled.result.value.cliPath,1);
   const launcher=mcpEnabled.result.value.cliPath;

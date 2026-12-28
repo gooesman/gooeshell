@@ -3,13 +3,15 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import type {McpStatus} from '../shared/mcp';
-import {parseMcpCall,type McpToolName} from './mcp-tools';
+import {packageVersion,parseMcpCall,type McpToolName} from './mcp-tools';
+
+const waitLimit=8,operationLimit=8,controlReserve=2;
 
 export class McpBridge {
   private server?:Server;
   private token='';
   private port=0;
-  private active=new Set<AbortController>();
+  private active=new Map<AbortController,'pending'|'wait'|'operation'>();
   private changes:Promise<unknown>=Promise.resolve();
   private maintenance?:ReturnType<typeof setInterval>;
   readonly file:string;
@@ -58,15 +60,21 @@ export class McpBridge {
     const reply=(status:number,body:unknown)=>{if(!response.destroyed){response.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});response.end(JSON.stringify(body));}};
     if(request.headers.authorization!=='Bearer '+this.token||request.headers.origin||request.headers.host!==`127.0.0.1:${this.port}`){reply(403,{error:'MCP 访问未授权'});return;}
     if(request.method!=='POST'||request.url!=='/call'){reply(404,{error:'不支持的 MCP 路径'});return;}
-    if(this.active.size>=8){reply(429,{error:'MCP 操作过多，请稍后重试'});return;}
-    const controller=new AbortController();this.active.add(controller);
+    const busy=()=>reply(429,{error:'MCP 操作过多，请稍后重试'});
+    if(this.active.size>=waitLimit+operationLimit+controlReserve)return busy();
+    const controller=new AbortController();this.active.set(controller,'pending');
     const cancel=()=>controller.abort();response.once('close',cancel);
     try{
       const chunks:Buffer[]=[];let bytes=0;
       for await(const chunk of request){bytes+=chunk.length;if(bytes>256*1024)throw new Error('MCP 请求过大');chunks.push(chunk);}
       controller.signal.throwIfAborted();
       const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));const call=parseMcpCall(body.tool,body.arguments);
-      const value=await this.call(call.name,call.args,controller.signal);
+      const group=call.name==='wait_transfer'?'wait':'operation';
+      const control=['bridge_status','list_sessions','list_transfers','read_transfer','stop_transfer'].includes(call.name);
+      const limit=group==='wait'?waitLimit:operationLimit+(control?controlReserve:0);
+      if([...this.active.values()].filter(value=>value===group).length>=limit)return busy();
+      this.active.set(controller,group);
+      const value=call.name==='bridge_status'?{appVersion:packageVersion}:await this.call(call.name,call.args,controller.signal);
       controller.signal.throwIfAborted();reply(200,{value});
     }catch(error){reply(400,{error:error instanceof Error?error.message:'MCP 操作失败'});}
     finally{response.removeListener('close',cancel);this.active.delete(controller);}
@@ -74,7 +82,7 @@ export class McpBridge {
   private async close(){
     clearInterval(this.maintenance);this.maintenance=undefined;
     const server=this.server;this.server=undefined;this.token='';
-    for(const controller of this.active)controller.abort();
+    for(const controller of this.active.keys())controller.abort();
     if(server){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
     await this.disconnected();
   }

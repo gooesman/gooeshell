@@ -97,6 +97,8 @@ api.externalEditAction = async request => {
   control.emit({ type: 'externalEdits', edits: [...control.external] });
 };
 api.showInFolder = async path => { calls.push({ method: 'showInFolder', request: { path } }); };
+api.pauseTransfers = async paused => { calls.push({ method: 'pauseTransfers', request: { paused } }); };
+api.writeClipboard = async text => { calls.push({ method: 'writeClipboard', request: { text } }); };
 api.transfer = async request => {
   calls.push({ method: 'transfer', request: { ...request } });
   const name = request.source.split(/[\\/]/).at(-1)!, separator = request.direction === 'upload' ? '/' : '\\';

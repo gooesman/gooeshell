@@ -8,6 +8,12 @@ import type {UpdateAsset} from '../shared/update';
 const execute=promisify(execFile);
 export interface WindowsUpdatePlan {current:string;stage:string;backup:string;helper:string}
 
+// Electron exposes app.asar as a virtual directory. Remove the staged archive as a file.
+function removeStage(stage:string){
+ const disk:typeof fs=process.versions.electron?require('original-fs').promises:fs;
+ return disk.rm(stage,{recursive:true,force:true,maxRetries:3});
+}
+
 // Paths are passed as environment variables, never interpolated into PowerShell.
 const extractScript=String.raw`
 $ErrorActionPreference = 'Stop'
@@ -38,6 +44,7 @@ const helperScript=String.raw`@echo off
 setlocal DisableDelayedExpansion
 set "ELECTRON_RUN_AS_NODE="
 set "GOOESHELL_CAN_RESTART=1"
+set "GOOESHELL_FAILURE="
 set /a attempts=0
 echo Waiting for application exit.
 :wait
@@ -67,9 +74,23 @@ goto move_old
 set "GOOESHELL_CAN_RESTART="
 move "%GOOESHELL_STAGE%" "%GOOESHELL_CURRENT%" >nul
 if errorlevel 1 goto rollback
-start "" /b "%GOOESHELL_CURRENT%\GooeShell.exe"
-if not errorlevel 1 exit /b 0
+set "GOOESHELL_UPDATE_READY=%GOOESHELL_HELPER%.ready"
+rem Only an explicit launch failure or an abnormal exit before readiness permits rollback.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; try { $p=[Diagnostics.Process]::Start((Join-Path $env:GOOESHELL_CURRENT 'GooeShell.exe')) } catch { Write-Output $_; exit 42 }; for($i=0;$i -lt 240;$i++){ $ended=$p.WaitForExit(250); if([IO.File]::Exists($env:GOOESHELL_UPDATE_READY)){ [IO.File]::Delete($env:GOOESHELL_UPDATE_READY); exit 0 }; if($ended){ Write-Output $p.ExitCode; if($p.ExitCode -ne 0){ exit 42 }; break } }; exit 2"
+if "%errorlevel%"=="42" goto startup_failed
+if not "%errorlevel%"=="0" goto unconfirmed
+echo Update startup confirmed.
+exit /b 0
+:unconfirmed
+echo Update startup unconfirmed. Leaving both versions in place.
+exit /b 2
+:startup_failed
+set "GOOESHELL_UPDATE_READY="
+set "GOOESHELL_FAILURE=New version startup failed."
+echo New version startup failed. Restoring the previous version.
+if exist "%GOOESHELL_STAGE%" goto failed
 move "%GOOESHELL_CURRENT%" "%GOOESHELL_STAGE%" >nul
+if errorlevel 1 goto failed
 :rollback
 if exist "%GOOESHELL_CURRENT%" goto failed
 move "%GOOESHELL_BACKUP%" "%GOOESHELL_CURRENT%" >nul
@@ -77,8 +98,8 @@ if errorlevel 1 goto failed
 set "GOOESHELL_CAN_RESTART=1"
 :failed
 echo Update failed.
-echo Update failed. Review the update log and retry.>"%GOOESHELL_UPDATE_ERROR%"
-if defined GOOESHELL_CAN_RESTART if exist "%GOOESHELL_CURRENT%\GooeShell.exe" start "" /b "%GOOESHELL_CURRENT%\GooeShell.exe"
+echo Update failed. %GOOESHELL_FAILURE% Review the update log and retry.>"%GOOESHELL_UPDATE_ERROR%"
+if defined GOOESHELL_CAN_RESTART if exist "%GOOESHELL_CURRENT%\GooeShell.exe" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$null=[Diagnostics.Process]::Start((Join-Path $env:GOOESHELL_CURRENT 'GooeShell.exe'))"
 exit /b 1
 :status_failed
 echo Process status check failed.
@@ -98,7 +119,17 @@ export async function prepareWindowsUpdate(archive:string,asset:UpdateAsset,exe:
   const helpers=path.join(userData,'updates');await fs.mkdir(helpers,{recursive:true});
   const helper=path.join(helpers,`update-${randomUUID()}.cmd`);await fs.writeFile(helper,helperScript.replaceAll('\n','\r\n'),{flag:'wx'});
   return{current,stage,backup:path.join(path.dirname(current),'.gooeshell-previous-'+randomUUID()),helper};
- }catch(error){await fs.rm(stage,{recursive:true,force:true}).catch(()=>{});throw new Error(`准备更新失败：${error instanceof Error?error.message:String(error)}`);}
+ }catch(error){await removeStage(stage).catch(()=>{});throw new Error(`准备更新失败：${error instanceof Error?error.message:String(error)}`);}
+}
+
+export async function discardWindowsUpdate(plan:WindowsUpdatePlan){
+ await Promise.all([removeStage(plan.stage),fs.rm(plan.helper,{force:true})]);
+}
+
+export async function confirmWindowsUpdate(userData:string){
+ const ready=process.env.GOOESHELL_UPDATE_READY;
+ delete process.env.GOOESHELL_UPDATE_READY;
+ if(ready&&path.dirname(ready)===path.join(userData,'updates')&&/^update-[a-f0-9-]{36}\.cmd\.ready$/.test(path.basename(ready)))await fs.writeFile(ready,'',{flag:'wx'});
 }
 
 export function launchWindowsUpdate(plan:WindowsUpdatePlan,pid=process.pid,detached=true,onError?:(error:Error)=>void){
