@@ -32,7 +32,7 @@ export function mouseChord(e:MouseEvent){
  if(!key)return'';
  return[e.ctrlKey?'Ctrl':'',e.altKey?'Alt':'',e.shiftKey?'Shift':'',e.metaKey?'Meta':'',key].filter(Boolean).join('+');
 }
-export default function TerminalView({session,settings,active,onFontSizeChange,disconnected=false,reconnecting=false,reconnectError='',onReconnect,onCancelReconnect,onSudoPassword,onCommandSender,onSearchTarget,onSearchAll}:{session:SessionInfo;settings:AppSettings;active:boolean;onFontSizeChange?:(size:number)=>void;disconnected?:boolean;reconnecting?:boolean;reconnectError?:string;onReconnect?:()=>void;onCancelReconnect?:()=>void;onSudoPassword?:()=>void;onSearchTarget?:(tabId:string,target:TerminalSearchTarget|null)=>void;onSearchAll?:(query:string)=>void;onCommandSender?:(sessionId:string,sender:TerminalCommandSender|null)=>void}){
+export default function TerminalView({session,settings,active,visible=active,onFontSizeChange,disconnected=false,reconnecting=false,reconnectError='',onReconnect,onCancelReconnect,onSudoPassword,onCommandSender,onSearchTarget,onSearchAll}:{session:SessionInfo;settings:AppSettings;active:boolean;visible?:boolean;onFontSizeChange?:(size:number)=>void;disconnected?:boolean;reconnecting?:boolean;reconnectError?:string;onReconnect?:()=>void;onCancelReconnect?:()=>void;onSudoPassword?:()=>void;onSearchTarget?:(tabId:string,target:TerminalSearchTarget|null)=>void;onSearchAll?:(query:string)=>void;onCommandSender?:(sessionId:string,sender:TerminalCommandSender|null)=>void}){
  const host=useRef<HTMLDivElement>(null);const term=useRef<Terminal|null>(null);const requestFit=useRef<(()=>void)|null>(null);const search=useRef<SearchAddon|null>(null);const current=useRef(settings);const fontCallback=useRef(onFontSizeChange);
  const [searchOpen,setSearchOpen]=useState(false);const [query,setQuery]=useState('');const [background,setBackground]=useState('');const [fontWarning,setFontWarning]=useState('');const activeFont=useRef<TerminalFontBundle|null>(null);
  const [closedEvent,setClosedEvent]=useState<{id:string;message:string}|null>(null);
@@ -43,7 +43,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
  const tabId=session.tabId||session.id;
  const local=isLocalSession(session);
  const fontScope=useRef('');if(!fontScope.current)fontScope.current=crypto.randomUUID();
- const visible=useRef(active);visible.current=active;
+ const focused=useRef(active);focused.current=active;
  const locatingHit=useRef(false);
  const commandMarks=useRef<TerminalCommandMarks|null>(null);
  current.current=settings;fontCallback.current=onFontSizeChange;
@@ -51,7 +51,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   const terminal=new Terminal({allowTransparency:true,convertEol:false,fontFamily:scopedTerminalFontFamily('monospace',fontScope.current),fontSize:settings.fontSize,fontWeight:400,fontWeightBold:settings.terminalBold?700:400,drawBoldTextInBrightColors:false,lineHeight:settings.lineHeight,cursorBlink:settings.cursorBlink,scrollback:10000,theme:terminalTheme(settings.theme,settings.terminalPalette),macOptionIsMeta:false});
   const element=host.current!;
   term.current=terminal;const fitter=new FitAddon();const finder=new SearchAddon();search.current=finder;terminal.loadAddon(fitter);terminal.loadAddon(finder);terminal.open(element);
-  const marks=new TerminalCommandMarks(terminal,element.parentElement!,text=>api.writeClipboard(text));commandMarks.current=marks;marks.update(current.current.commandMarks,visible.current);
+  const marks=new TerminalCommandMarks(terminal,element.parentElement!,text=>api.writeClipboard(text));commandMarks.current=marks;
   try{const gpu=new WebglAddon();gpu.onContextLoss(()=>gpu.dispose());terminal.loadAddon(gpu);}catch{/* xterm's standard renderer remains usable when GPU is unavailable. */}
   let disposed=false;let resizeFrame=0;let lastSize='';
   const resize=()=>{resizeFrame=0;if(disposed||element.clientWidth===0||element.clientHeight===0)return;fitter.fit();const size=`${transport.current}:${terminal.cols}x${terminal.rows}`;if(size!==lastSize){lastSize=size;api.terminalResize(transport.current,terminal.cols,terminal.rows);}};
@@ -61,7 +61,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   const paste=new TerminalPasteController(text=>{if(online.current){marks.tracker.clearNavigation();terminal.paste(text);}},setPasteState);pasteController.current=paste;
   const pasteRoot=element.parentElement!;
   const pasteKeyboard=(event:KeyboardEvent)=>{
-   if(!visible.current||event.key!=='Enter'||!(event.target instanceof Element))return;
+   if(!focused.current||event.key!=='Enter'||!(event.target instanceof Element))return;
    const consume=()=>{event.preventDefault();event.stopImmediatePropagation();};
    const target=event.target;
    const chooser=target.closest('.terminal-paste-dialog');
@@ -93,8 +93,8 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
    }
   };
   pasteRoot.addEventListener('keydown',pasteKeyboard,true);
-  const offerClipboard=()=>{const target=transport.current;void api.readClipboard().then(text=>{if(!disposed&&online.current&&visible.current&&transport.current===target)paste.offer(text);}).catch(()=>{});};
-  const nativePaste=(event:ClipboardEvent)=>{event.preventDefault();event.stopImmediatePropagation();if(online.current&&paste.state?.mode!=='choose')paste.offer(event.clipboardData?.getData('text/plain')||'');};
+  const offerClipboard=()=>{const target=transport.current;void api.readClipboard().then(text=>{if(!disposed&&online.current&&focused.current&&transport.current===target)paste.offer(text);}).catch(()=>{});};
+  const nativePaste=(event:ClipboardEvent)=>{event.preventDefault();event.stopImmediatePropagation();if(focused.current&&online.current&&paste.state?.mode!=='choose')paste.offer(event.clipboardData?.getData('text/plain')||'');};
   element.addEventListener('paste',nativePaste,true);
   const input=terminal.onData(data=>{if(online.current){if(!isPreview)api.terminalInput(transport.current,data);paste.input(data);}});
   const binaryInput=terminal.onBinary(data=>{if(!isPreview&&online.current)api.terminalBinaryInput(transport.current,data);});
@@ -117,7 +117,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
    return false;
   };
   terminal.attachCustomKeyEventHandler(event=>{
-   if(paste.state?.mode==='choose'){event.preventDefault();return false;}
+   if(!focused.current||paste.state?.mode==='choose'){event.preventDefault();return false;}
    if(event.type!=='keydown'||event.isComposing)return true;
    if(paste.state?.mode==='lines'&&event.key==='Enter'&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&!event.metaKey)return true;
    const chord=keyChord(event);if(event.repeat&&((chord===current.current.shortcuts.reconnect&&!online.current)||(chord===current.current.shortcuts.sudoPassword&&online.current)))return false;
@@ -128,7 +128,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   });
   const mouse=(event:MouseEvent)=>{const chord=mouseChord(event);if(chord&&perform(chord)){event.preventDefault();event.stopImmediatePropagation();terminal.focus();}};
   const context=(event:MouseEvent)=>{const chord=mouseChord(event);if(chord&&Object.values(current.current.shortcuts).includes(chord))event.preventDefault();};
-  element.addEventListener('mousedown',mouse,true);element.addEventListener('contextmenu',context);terminal.focus();
+  element.addEventListener('mousedown',mouse,true);element.addEventListener('contextmenu',context);if(focused.current)terminal.focus();
   return()=>{disposed=true;cancelAnimationFrame(resizeFrame);remove();input.dispose();binaryInput.dispose();selection.dispose();observer.disconnect();pasteRoot.removeEventListener('keydown',pasteKeyboard,true);element.removeEventListener('paste',nativePaste,true);element.removeEventListener('mousedown',mouse,true);element.removeEventListener('contextmenu',context);pasteController.current=null;marks.dispose();commandMarks.current=null;terminal.dispose();activeFont.current?.release();activeFont.current=null;term.current=null;search.current=null;requestFit.current=null;};
  },[tabId]);
  useEffect(()=>{
@@ -136,7 +136,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   onSearchTarget(tabId,{
    buffer:()=>terminal.buffer.active,
    show:hit=>{
-    if(!visible.current)return;
+    if(!focused.current)return;
     locatingHit.current=true;
     try{
      terminal.select(hit.column,hit.row,(hit.endRow-hit.row)*terminal.cols+hit.endColumn-hit.column);
@@ -155,7 +155,7 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   if(active)term.current?.focus();
  },[session.id,active]);
  useEffect(()=>{if(isDisconnected||reconnecting)pasteController.current?.cancel();},[isDisconnected,reconnecting]);
- useEffect(()=>{commandMarks.current?.update(settings.commandMarks,active);},[settings.commandMarks,active,tabId]);
+ useEffect(()=>{commandMarks.current?.update(settings.commandMarks,visible,active);},[settings.commandMarks,visible,active,tabId]);
  useEffect(()=>{if(isDisconnected||reconnecting)commandMarks.current?.resetSession();},[isDisconnected,reconnecting]);
  useEffect(()=>{
   const terminal=term.current;if(!terminal)return;let cancelled=false;
@@ -188,21 +188,21 @@ export default function TerminalView({session,settings,active,onFontSizeChange,d
   onCommandSender?.(target,async request=>{
    if(!online.current||transport.current!==target||!term.current)throw new Error(local?'本地进程已退出，请重新打开后再发送命令。':'目标终端已断开，请重新连接后再发送命令。');
    await api.sendCommand({...request,sessionId:target,bracketedPaste:term.current.modes.bracketedPasteMode});
-   if(visible.current&&transport.current===target)term.current?.focus();
+   if(focused.current&&transport.current===target)term.current?.focus();
   });
   return()=>onCommandSender?.(target,null);
  },[session.id,onCommandSender]);
  useEffect(()=>{let cancelled=false;if(!settings.backgroundImage){setBackground('');return;}void api.backgroundData(settings.backgroundImage).then(data=>{if(!cancelled)setBackground(data);}).catch(()=>setBackground(''));return()=>{cancelled=true;};},[settings.backgroundImage]);
- useEffect(()=>{if(active){requestFit.current?.();const frame=requestAnimationFrame(()=>{
+ useEffect(()=>{if(visible){requestFit.current?.();const frame=requestAnimationFrame(()=>{
   const terminal=term.current;if(!terminal)return;
   terminal.refresh(0,terminal.rows-1);
   // A newly opened paste dialog may already own focus before this frame runs.
   // Do not replace its default button or the user's editing position.
-  if(host.current?.parentElement?.contains(document.activeElement))return;
+  if(!focused.current||host.current?.parentElement?.contains(document.activeElement))return;
   // The chooser restores its own last focused control when this tab returns.
   if(!host.current?.parentElement?.querySelector('.terminal-paste-dialog'))terminal.focus();
- });return()=>cancelAnimationFrame(frame);}},[active]);
- return <div className="terminal-instance" data-active={active} style={{position:'relative',height:'100%',minHeight:0,display:active?'block':'none',background:terminalBackground(settings.theme,settings.terminalPalette)}}>
+ });return()=>cancelAnimationFrame(frame);}},[visible,active]);
+ return <div className="terminal-instance" data-active={active} style={{position:'relative',height:'100%',minHeight:0,display:visible?'block':'none',background:terminalBackground(settings.theme,settings.terminalPalette)}}>
   {background&&<div style={{position:'absolute',inset:0,backgroundImage:`url(${background})`,backgroundSize:'cover',backgroundPosition:'center',opacity:settings.backgroundOpacity,pointerEvents:'none'}}/>}
   <div ref={host} style={{position:'absolute',inset:isDisconnected||reconnecting||pasteState?.mode==='lines'?'10px 12px 76px':'10px 12px',minHeight:0}}/>
   {pasteState&&pasteController.current&&<TerminalPastePanel state={pasteState} controller={pasteController.current} terminal={term.current} connectionName={sessionName(session)} active={active} />}

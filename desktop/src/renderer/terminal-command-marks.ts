@@ -41,8 +41,8 @@ export class TerminalCommandMarks {
     }
   };
   private closeMenu(){this.menu?.remove();this.menu=undefined;}
-  update(position:AppSettings['commandMarks'],visible:boolean){
-    if(this.position!==position||this.visible!==visible)this.closeMenu();
+  update(position:AppSettings['commandMarks'],visible:boolean,active:boolean){
+    if(!active||this.position!==position||this.visible!==visible)this.closeMenu();
     this.position=position;this.visible=visible;this.schedule();
   }
   private schedule(){
@@ -122,7 +122,7 @@ export class TerminalCommandMarks {
     const error=document.createElement('div');error.className='command-mark-error';error.setAttribute('role','alert');error.hidden=true;
     const action=(label:string,read:()=>string,disabled=false)=>{
       const button=document.createElement('button');button.type='button';button.setAttribute('role','menuitem');button.textContent=label;button.disabled=disabled;
-      button.onclick=()=>{void Promise.resolve().then(read).then(text=>this.clipboard(text)).then(()=>{this.closeMenu();this.terminal.focus();}).catch(reason=>{error.textContent=reason instanceof Error?reason.message:'复制失败，请重试';error.hidden=false;});};menu.append(button);
+      button.onclick=()=>{void Promise.resolve().then(read).then(text=>this.clipboard(text)).then(()=>{if(this.menu!==menu)return;this.closeMenu();this.terminal.focus();}).catch(reason=>{error.textContent=reason instanceof Error?reason.message:'复制失败，请重试';error.hidden=false;});};menu.append(button);
     };
     action('复制命令',()=>{if(record.marker.isDisposed||!record.command)throw new Error('命令文本已不可用');return record.command;},!record.command);
     action('复制输出',()=>this.tracker.outputText(record),record.status==='running'||!record.end);

@@ -144,6 +144,27 @@ async function run() {
   assert.equal(await evaluate(`Boolean(document.querySelector('[data-terminal-session="local-4"]'))`), false);
   result.checks.cancelLateLocalLaunch = true;
 
+  phase = 'local and SSH panes share a page but not file access or keyboard focus';
+  await selectSession('local-2');
+  await evaluate(`document.querySelector('.terminal-tab.active').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 510, clientY: 80 }))`);
+  await click('合并标签页…');
+  await evaluate(`(() => { const button = document.querySelectorAll('.merge-target')[1].querySelector('button'); button.focus(); button.click(); })()`);
+  await until(() => evaluate(`document.querySelectorAll('.split-pane').length === 2`), 'mixed split');
+  assert.equal(await active(), 'local-2');
+  await until(() => evaluate(`document.activeElement === document.querySelector('[data-terminal-session="local-2"] .xterm-helper-textarea')`), 'local keyboard after menu merge');
+  assert.equal(await evaluate(`document.querySelector('[aria-label="远程目录路径"]').disabled`), true);
+  const sshHeader = await evaluate(`(() => { const box = document.querySelector('[data-terminal-session="ssh-1"] .pane-header').getBoundingClientRect(); return { x: Math.round(box.left + 32), y: Math.round(box.top + box.height/2) }; })()`);
+  for (const type of ['mouseDown', 'mouseUp']) window.webContents.sendInputEvent({ type, ...sshHeader, button: 'left', clickCount: 1 });
+  await until(async () => await active() === 'ssh-1', 'SSH pane focus');
+  assert.equal(await evaluate(`document.activeElement === document.querySelector('[data-terminal-session="ssh-1"] .xterm-helper-textarea')`), true);
+  assert.equal(await evaluate(`document.querySelector('[aria-label="远程目录路径"]').disabled`), false);
+  await key('Left', ['control', 'shift']); await until(async () => await active() === 'local-3', 'previous page');
+  await key('Right', ['control', 'shift']); await until(async () => await active() === 'ssh-1', 'last focused pane');
+  await click('拆分为独立标签页');
+  assert.equal(await evaluate(`document.querySelectorAll('.terminal-tab').length === 3 && window.originalTerminals.every(term => term.isConnected)`), true);
+  assert.equal(await count('connect'), 1);
+  result.checks.mixedSplitFocus = true;
+
   phase = 'closing local tabs while SSH survives';
   await selectSession('local-3'); await evaluate(`document.querySelector('.terminal-tab.active .tab-close').click()`);
   await selectSession('local-2'); await evaluate(`document.querySelector('.terminal-tab.active .tab-close').click()`);

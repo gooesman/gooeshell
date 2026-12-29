@@ -98,7 +98,7 @@ export default function ConnectionSidebar(props: ConnectionSidebarProps) {
     return <button type="button" key={profile.id} className={`host${selected ? ' active' : ''}${managing ? ' managing' : ''}${checked ? ' checked' : ''}`} aria-current={selected ? 'page' : undefined}
       aria-label={`${profile.name}，${profile.username}@${profile.host}:${profile.port}`}
       aria-pressed={managing?checked:undefined} draggable={managing&&!moving}
-      title={managing?'点击选择 · 拖动排序或移动到其他分组':`${profile.name}\n${profile.username}@${profile.host}:${profile.port}\n${online ? '点击切换到终端' : '点击连接'} · 右键打开连接设置`}
+      title={managing?'点击选择 · 拖动排序或移动到其他分组':`${profile.name}\n${profile.username}@${profile.host}:${profile.port}\n${online ? '点击切换到终端' : '点击连接'} · 右键新建终端或打开连接设置`}
       onDragStart={event=>{if(!managing)return;const ids=checked?orderedProfiles.filter(item=>selectedIds.includes(item.id)).map(item=>item.id):[profile.id];if(!checked)setSelectedIds(ids);drag.current={kind:'connections',ids};event.dataTransfer.setData('text/plain','gooeshell-connections');event.dataTransfer.effectAllowed='move';}}
       onDragEnd={()=>{drag.current=null;}}
       onDragOver={event=>{if(managing&&drag.current?.kind==='connections')event.preventDefault();}}

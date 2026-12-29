@@ -38,6 +38,22 @@ async function mouse(selector, button = 'left') {
   window.webContents.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button, clickCount: 1 });
   await delay(35);
 }
+const pointAt = (selector, x = .5, y = .5) => evaluate(`(() => {
+  const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+  return { x: Math.round(box.left + box.width * ${x}), y: Math.round(box.top + box.height * ${y}) };
+})()`);
+async function drag(selector, to) {
+  const from = await pointAt(selector);
+  window.webContents.sendInputEvent({ type: 'mouseMove', ...from });
+  window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...from });
+  for (const fraction of [.15, .5, 1]) {
+    const x = Math.round(from.x + fraction * (to.x - from.x)), y = Math.round(from.y + fraction * (to.y - from.y));
+    window.webContents.sendInputEvent({ type: 'mouseMove', button: 'left', modifiers: ['leftbuttondown'], x, y });
+    await delay(25);
+  }
+  window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...to });
+  await delay(60);
+}
 async function context(selector, menu = '.connection-context-menu') {
   await mouse(selector, 'right');
   await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(menu)}))`), 'native context menu');
@@ -52,14 +68,114 @@ async function openAdvanced() {
   if (await evaluate(`document.querySelector('.connection-advanced-toggle').getAttribute('aria-expanded') !== 'true'`)) await mouse('.connection-advanced-toggle');
   await until(() => evaluate(`document.querySelector('.connection-advanced-toggle').getAttribute('aria-expanded') === 'true'`), 'advanced options expanded');
 }
-async function sidebarSettings() {
+async function sidebarMenu() {
   await context('.host');
-  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.connection-context-menu [role="menuitem"]')].map(item => item.textContent.trim())`), ['连接设置…'], 'sidebar menu only exposes connection settings');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.connection-context-menu [role="menuitem"]')].map(item => item.textContent.trim())`), ['新建终端', '连接设置…']);
+}
+async function sidebarSettings() {
+  await sidebarMenu();
   await menuClick('连接设置…');
 }
 const connectCount = () => evaluate(`window.appConnectionsFixture.calls.filter(call => call.method === 'connect').length`);
 const historySelector = '[aria-label="最近连接"] .recent-connection';
 const activeSession = () => evaluate(`document.querySelector('[data-terminal-session][data-active="true"]')?.dataset.terminalSession || ''`);
+async function checkTerminalPanes(first, second, third) {
+  const tab = id => `[data-workspace-tab="${id}"]`;
+  const pane = id => `[data-terminal-session="${id}"]`;
+  const bounds = id => evaluate(`document.querySelector('${pane(id)}').getBoundingClientRect().toJSON()`);
+  const before = await workspaceSnapshot();
+  const tabOrder = () => evaluate(`[...document.querySelectorAll('.terminal-tab')].map(tab => tab.dataset.workspaceTab)`);
+  const [firstTab, secondTab, thirdTab] = await tabOrder();
+  // Earlier settings and connection notifications can cover the lower pane.
+  await evaluate(`document.querySelectorAll('.toast button[title="关闭提示"]').forEach(button => button.click())`);
+  await until(() => evaluate(`!document.querySelector('.toast')`), 'clear previous notifications');
+  phase = 'reorder three same-name terminals by dragging the last before the first';
+  await drag(tab(thirdTab), await pointAt(tab(firstTab), .15));
+  assert.deepEqual(await tabOrder(), [thirdTab, firstTab, secondTab]);
+  result.checks.tabDragReorder = true;
+
+  phase = 'merge right, then merge below the right terminal';
+  await mouse(tab(firstTab));
+  await evaluate(`window.fixturePaneTerms = window.__appConnectionTerminals.filter(term => term.element?.isConnected);
+    window.fixturePaneInput = [];
+    window.fixturePaneObservers = window.fixturePaneTerms.map(term => term.onData(data => window.fixturePaneInput.push([term.element.closest('[data-terminal-session]').dataset.terminalSession, data]))); true`);
+  await drag(tab(secondTab), await pointAt(pane(first), .85));
+  assert.equal(await activeSession(), second);
+  assert.equal((await tabOrder()).length, 2);
+  await drag(tab(thirdTab), await pointAt(pane(second), .5, .85));
+  assert.equal(await activeSession(), third);
+  assert.equal((await tabOrder()).length, 1);
+  const [left, upper, lower] = await Promise.all([first, second, third].map(bounds));
+  assert.ok(left.width > 100 && upper.width > 100 && upper.height > 80 && lower.height > 80);
+  assert.ok(left.right <= upper.left && Math.abs(upper.left - lower.left) <= 1);
+  assert.ok(upper.bottom <= lower.top && Math.abs(left.bottom - lower.bottom) <= 1);
+  await picture('dark-nested-panes');
+  result.checks.nestedTabMerge = true;
+
+  phase = 'resize nested panes and type into independent xterms';
+  const gridSize = id => evaluate(`(() => {
+    const term = window.fixturePaneTerms.find(term => term.element.closest('${pane(id)}'));
+    return { cols: term.cols, rows: term.rows };
+  })()`);
+  const beforeResize = await gridSize(second);
+  for (const [orientation, dx, dy] of [['vertical', 70, 0], ['horizontal', 0, -50]]) {
+    const divider = `.pane-divider[role="separator"][aria-orientation="${orientation}"]`;
+    const point = await pointAt(divider);
+    await drag(divider, { x: point.x + dx, y: point.y + dy });
+  }
+  assert.ok((await bounds(first)).width > left.width + 40);
+  assert.ok((await bounds(third)).height > lower.height + 25);
+  await until(async () => {
+    const grid = await gridSize(second);
+    return grid.cols < beforeResize.cols && grid.rows < beforeResize.rows;
+  }, 'unfocused upper-right terminal fits both resized dimensions');
+  for (const id of [first, second, third]) {
+    await mouse(pane(id) + ' .xterm-screen');
+    assert.equal(await activeSession(), id);
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+  }
+  await until(() => evaluate('window.fixturePaneInput.length >= 3'), 'all three pane keystrokes');
+  assert.deepEqual(await evaluate('window.fixturePaneInput'), [first, second, third].map(id => [id, '\r']));
+  await evaluate('window.fixturePaneObservers.forEach(observer => observer.dispose())');
+  result.checks.paneResizeAndInput = true;
+
+  phase = 'detach one terminal and close another without replacing the original xterm';
+  const hasKeyboard = id => evaluate(`document.activeElement === document.querySelector('${pane(id)} .xterm-helper-textarea')`);
+  await mouse(pane(third) + ' button[title="移到独立标签页"]');
+  assert.equal((await tabOrder()).length, 2);
+  assert.ok(await hasKeyboard(third), 'detached pane retains keyboard focus');
+  assert.equal(await evaluate('window.fixturePaneTerms.length === 3 && window.fixturePaneTerms.every(term => term.element?.isConnected)'), true);
+  const after = await workspaceSnapshot();
+  assert.equal(after.connects, before.connects);
+  assert.equal(after.disconnects, before.disconnects);
+  assert.ok(after.buffers.some(text => text.includes('SOURCE_SCROLLBACK_MUST_SURVIVE')));
+  if (await activeSession() === third) await mouse('.terminal-tab:not(.active)');
+  await mouse(pane(second) + ' button[title="关闭此终端"]');
+  await until(async () => await activeSession() === first && await evaluate(`!document.querySelector('${pane(second)}')`), 'surviving pane takes over');
+  assert.equal(await evaluate(`document.querySelector('${pane(first)} .xterm') === window.fixtureTerminalNode && !document.querySelector('.pane-divider')`), true);
+  assert.equal((await workspaceSnapshot()).disconnects, before.disconnects + 1);
+  assert.equal(await evaluate(`window.appConnectionsFixture.calls.filter(call => call.method === 'disconnect').at(-1).sessionId`), second);
+  result.checks.paneDetachAndClose = true;
+
+  phase = 'merge the remaining terminals from the tab menu, then ungroup';
+  await context('.terminal-tab.active'); await menuClick('合并标签页…');
+  await until(() => evaluate(`document.querySelectorAll('.merge-targets .merge-target').length === 1`), 'one eligible target');
+  await menuClick('上下分屏', '.merge-targets'); await noDialog();
+  assert.equal((await tabOrder()).length, 1);
+  assert.ok((await bounds(third)).bottom <= (await bounds(first)).top);
+  assert.ok(await hasKeyboard(first), 'menu merge restores keyboard focus');
+  await mouse('.terminal-tab button[title="拆分为独立标签页"]');
+  assert.deepEqual(await tabOrder(), [thirdTab, firstTab]);
+  assert.ok(await hasKeyboard(first), 'ungroup restores keyboard focus');
+  assert.equal(await activeSession(), first);
+  assert.equal(await evaluate(`document.querySelector('${pane(first)} .xterm') === window.fixtureTerminalNode`), true);
+  const separate = await workspaceSnapshot();
+  assert.equal(separate.connects, before.connects);
+  assert.equal(separate.disconnects, before.disconnects + 1);
+  assert.ok(separate.buffers.some(text => text.includes('SOURCE_SCROLLBACK_MUST_SURVIVE')));
+  result.checks.menuMergeAndUngroup = true;
+}
 async function shortcut(keyCode) {
   window.focus(); window.webContents.focus();
   await until(() => window.isFocused(), 'native shortcut fixture focus');
@@ -255,9 +371,7 @@ async function run() {
   phase = 'native sidebar and tab menus preserve each same-name terminal identity';
   const sourceSession = await activeSession(), duplicateCount = await connectCount();
   await evaluate(`window.fixtureSourceTab = document.querySelector('.terminal-tab.active'); window.fixtureSourceTab.dataset.fixtureTab = 'source'`);
-  await context('.host');
-  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.connection-context-menu [role="menuitem"]')].map(item => item.textContent.trim())`), ['连接设置…']);
-  await menuClick('连接设置…'); await openAdvanced();
+  await sidebarSettings(); await openAdvanced();
   await evaluate('window.appConnectionsFixture.holdConnect = true');
   await click('新建同名终端'); await noDialog();
   await until(async () => await connectCount() === duplicateCount + 1, 'duplicate connection held');
@@ -465,12 +579,15 @@ async function run() {
   assert.equal(await evaluate(`document.querySelector('.terminal-tab.active') === window.fixtureDuplicateTab && document.querySelector('.xterm') === window.fixtureTerminalNode`), true);
   assert.equal(await connectCount(), duplicateCount + 2);
   assert.equal(await evaluate(`document.querySelectorAll('.terminal-tab').length`), 2);
-  await click('折叠侧边栏'); await context('.host'); await picture('dark-compact-connection-menu');
-  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.connection-context-menu [role="menuitem"]')].map(item => item.textContent.trim())`), ['连接设置…']);
-  await menuClick('连接设置…'); await openAdvanced(); await click('新建同名终端'); await noDialog();
+  const secondSession = await activeSession();
+  await click('折叠侧边栏'); await sidebarMenu(); await picture('dark-compact-connection-menu');
+  await menuClick('新建终端');
   await until(() => evaluate(`document.querySelectorAll('.terminal-tab').length === 3`), 'compact sidebar creates another terminal');
   assert.equal(await connectCount(), duplicateCount + 3);
-  await evaluate(`window.fixtureSourceTab.click(); [...document.querySelectorAll('.terminal-tab')].filter(tab => tab !== window.fixtureSourceTab).forEach(tab => tab.querySelector('.tab-close').click())`);
+  const thirdSession = await activeSession();
+  assert.equal(new Set([sourceSession, secondSession, thirdSession]).size, 3);
+  await checkTerminalPanes(sourceSession, secondSession, thirdSession);
+  await mouse('.terminal-tab:not(.active) .tab-close');
   await until(() => evaluate(`document.querySelectorAll('.terminal-tab').length === 1`), 'only duplicate test terminals closed');
   assert.equal(await activeSession(), sourceSession);
   await click('展开侧边栏');

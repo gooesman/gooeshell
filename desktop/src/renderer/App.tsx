@@ -18,6 +18,8 @@ import { visitDirectory, remoteDirectoryScope, type DirectoryTrail } from './fil
 import TransferWorkspace, { activeTransferStates } from './TransferWorkspace';
 import { downloadHistoryEnabled, readDownloadHistory, saveDownloadHistory, updateTransferRows } from './download-history';
 import { TerminalSearch, TabColors } from './TerminalSearch';
+import { MergeTargets, TerminalTabs, useTerminalPages } from './TerminalTabs';
+import { TerminalGrid } from './TerminalGrid';
 import { searchScrollback, type TerminalHit, type TerminalSearchTarget } from './terminal-scrollback';
 import { terminalBackground } from './terminal-theme';
 import { sameConnection } from '../shared/connections';
@@ -90,7 +92,10 @@ export default function App() {
   const [localShells, setLocalShells] = useState<LocalShellInfo[]>([]);
   const [localHome, setLocalHome] = useState(''), [localShellError, setLocalShellError] = useState('');
   const [quickType, setQuickType] = useState<'ssh' | 'local'>('ssh');
-  const [hostKeyPreferences, setHostKeyPreferences] = useState<HostKeyPreference[]>([]); const [settings, setSettings] = useState<AppSettings>(defaultSettings); const [sessions, setSessions] = useState<SessionInfo[]>([]); const [tabs, setTabs] = useState<string[]>(() => [crypto.randomUUID()]); const [activeId, setActiveId] = useState(() => tabs[0]); const [closed, setClosed] = useState<Record<string, string>>({}); const [version, setVersion] = useState('');
+  const [hostKeyPreferences, setHostKeyPreferences] = useState<HostKeyPreference[]>([]); const [settings, setSettings] = useState<AppSettings>(defaultSettings); const [sessions, setSessions] = useState<SessionInfo[]>([]); const [closed, setClosed] = useState<Record<string, string>>({}); const [version, setVersion] = useState('');
+  const workspace = useTerminalPages(sessions);
+  const { tabs, setTabs, activeId, setActiveId, activeTabId, heads, selected: selectedPage, activate } = workspace;
+  const [mergeSource, setMergeSource] = useState<string | null>(null);
   const [keyPush, setKeyPush] = useState<{ profile: HostProfile; credentials: CredentialUpdate } | null>(null);
   const [connection, setConnection] = useState<{ profile?: HostProfile; tabId?: string } | null>(null); const [connecting, setConnecting] = useState(false); const [connectionError, setConnectionError] = useState(''); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsPage, setSettingsPage] = useState<string | undefined>(); const [hostKeys, setHostKeys] = useState<Extract<AppEvent, { type: 'hostKey' }>[]>([]); const hostKey = hostKeys[0] || null;
   const [filesVisible, setFilesVisible] = useState(false); const [filesHeight, setFilesHeight] = useState(330); const [zen, setZen] = useState(false); const [terminalHeaderVisible, setTerminalHeaderVisible] = useState(true); const [sidebarCollapsed, setSidebarCollapsed] = useState(false); const [toasts, setToasts] = useState<Toast[]>([]); const [sudoTask, setSudoTask] = useState<SudoTask | null>(null); const [context, setContext] = useState<Context | null>(null); const [permissions, setPermissions] = useState<(FileTarget & {entry: FileEntry}) | null>(null);
@@ -210,8 +215,7 @@ export default function App() {
     const tabId = crypto.randomUUID();
     setTabs(previous => [...previous, tabId]); setActiveId(tabId);
     setConnectionMenu(null); setContext(null);
-  }, []);
-  const activeTabId = active?.tabId || active?.id || activeId;
+  }, [setTabs, setActiveId]);
   const openTransfers = useCallback((id?: string) => {
     setContext(null);
     setConnectionMenu(null);
@@ -339,15 +343,14 @@ export default function App() {
     else setFilesVisible(value => !value);
   }, [zen]);
   useEffect(() => {
-    const modalOpen = !!(allSearch !== null || favorites || compare || externalOpen || connection || settingsOpen || sudoTask || hostKey || editor || operationDialog || permissions || commandOutput || keyPush || manager.authPrompt || groupDraft || deleteTarget || commandModalOpen);
+    const modalOpen = !!(mergeSource || allSearch !== null || favorites || compare || externalOpen || connection || settingsOpen || sudoTask || hostKey || editor || operationDialog || permissions || commandOutput || keyPush || manager.authPrompt || groupDraft || deleteTarget || commandModalOpen);
     const findAction = (combo: string) => { if (!combo) return undefined; const id = Object.entries(settings.shortcuts).find(([, value]) => value && value.toLowerCase() === combo.toLowerCase())?.[0]; return id && ['commands', 'connect', 'settings', 'sidebar', 'terminalHeader', 'previousTab', 'nextTab', 'files', 'maximize', 'fullscreen', 'zen'].includes(id) ? id : undefined; };
     const run = (id: string) => {
       if (transferPanel) closeTransfers();
       if (id === 'commands') toggleCommands();
       if (id === 'previousTab' || id === 'nextTab') {
-        const index = tabs.indexOf(activeTabId);
-        const next = tabs[(index + (id === 'previousTab' ? -1 : 1) + tabs.length) % tabs.length];
-        if (next) setActiveId(sessions.find(session => (session.tabId || session.id) === next)?.id || next);
+        const next = heads[(selectedPage + (id === 'previousTab' ? -1 : 1) + heads.length) % heads.length];
+        if (next) activate(next);
       }
       if (id === 'connect') { setConnectionError(''); setQuickType('ssh'); setConnection({ tabId: active ? undefined : activeId }); }
       if (id === 'settings') (setSettingsPage(undefined), setSettingsOpen(true)); if (id === 'sidebar') { if (zen) { setZen(false); setSidebarCollapsed(false); } else setSidebarCollapsed(value => !value); } if (id === 'terminalHeader') setTerminalHeaderVisible(value => !value); if (id === 'files') toggleFiles(); if (id === 'maximize') api.maximize(); if (id === 'fullscreen') void api.fullscreen().catch(e => notify(errorText(e), true)); if (id === 'zen') setZen(value => !value);
@@ -371,7 +374,7 @@ export default function App() {
     const suppressMouseDefault = (event: MouseEvent) => { if (withinTerminal(event.target) && findAction(mouseChord(event))) { event.preventDefault(); event.stopImmediatePropagation(); } };
     const region = terminalRegion.current; window.addEventListener('keydown', keyboard, true); region?.addEventListener('mousedown', mouse, true); region?.addEventListener('contextmenu', suppressMouseDefault, true); region?.addEventListener('auxclick', suppressMouseDefault, true);
     return () => { window.removeEventListener('keydown', keyboard, true); region?.removeEventListener('mousedown', mouse, true); region?.removeEventListener('contextmenu', suppressMouseDefault, true); region?.removeEventListener('auxclick', suppressMouseDefault, true); };
-  }, [settings.shortcuts, favorites, compare, allSearch, externalOpen, connection, settingsOpen, sudoTask, hostKey, editor, operationDialog, permissions, commandOutput, keyPush, manager.authPrompt, groupDraft, deleteTarget, commandModalOpen, toggleCommands, notify, zen, sessions, tabs, activeTabId, activeId, toggleFiles, transferPanel, transferMenu, closeTransfers]);
+  }, [settings.shortcuts, favorites, compare, allSearch, externalOpen, connection, settingsOpen, sudoTask, hostKey, editor, operationDialog, permissions, commandOutput, keyPush, manager.authPrompt, groupDraft, deleteTarget, commandModalOpen, toggleCommands, notify, zen, heads, selectedPage, activate, mergeSource, activeId, toggleFiles, transferPanel, transferMenu, closeTransfers]);
   useLayoutEffect(() => {
     const menu = connectionMenuElement.current;
     if (!connectionMenu || !menu) return;
@@ -401,10 +404,17 @@ export default function App() {
 
   const focusActiveTerminal = useCallback(() => {
     const wrapper = terminalRegion.current?.querySelector<HTMLElement>('[data-terminal-session][data-active="true"]');
-    if (!wrapper || wrapper.querySelector('.terminal-paste-dialog')?.contains(document.activeElement)) return;
+    if (!wrapper || wrapper.contains(document.activeElement)) return;
     wrapper.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.focus({ preventScroll: true });
   }, []);
   useEffect(() => { if (terminalHeaderVisible) return; const frame = requestAnimationFrame(focusActiveTerminal); return () => cancelAnimationFrame(frame); }, [terminalHeaderVisible, focusActiveTerminal]);
+  // Merging or detaching can remove the focused button without changing the active session.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body || document.activeElement?.matches('.terminal-tab > .tab-close')) focusActiveTerminal();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [workspace.groups.length, focusActiveTerminal]);
   useEffect(() => { if (filesVisible) return; setContext(null); const frame = requestAnimationFrame(focusActiveTerminal); return () => cancelAnimationFrame(frame); }, [filesVisible, activeId, focusActiveTerminal]);
   const connect = async (profile: HostProfile, credentials: CredentialUpdate, favorite: boolean) => {
     const targetTabId = connection?.tabId;
@@ -419,7 +429,14 @@ export default function App() {
     if (tabColors[tabId]) setTabColors(previous => { const next = { ...previous }; delete next[tabId]; return next; });
     localManager.cancel(tabId);
     const session = sessions.find(item => (item.tabId || item.id) === tabId);
-    if (session) { void closeSession(session.id); return; }
+    if (session) {
+      const group = workspace.groups[selectedPage];
+      if (activeTabId === tabId && group?.length > 1) {
+        const index = group.indexOf(tabId);
+        activate(group[index + 1] || group[index - 1]);
+      }
+      void closeSession(session.id); return;
+    }
     void manager.cancel(tabId);
     if (manager.authPrompt?.tabId === tabId) manager.setAuthPrompt(null);
     if (connection?.tabId === tabId) { connectionCancelled.current = true; setConnection(null); }
@@ -512,6 +529,15 @@ export default function App() {
     local.entries.some(e => e.path === selection.local[0] && e.type === 'file') && remote.entries.some(e => e.path === selection.remote[0] && e.type === 'file'),
     [remoteConnected, loading, selection, local.entries, remote.entries]);
   const activeTransfers = transfers.filter(transfer => activeTransferStates.includes(transfer.state));
+  const layoutActions = (id: string) => {
+    const group = workspace.groups.find(ids => ids.includes(id));
+    if (!group || !workspace.byTab.has(id)) return null;
+    const dismiss = () => { setTabMenu(null); setConnectionMenu(null); };
+    return <>
+      {workspace.byTab.size > group.length && <button role="menuitem" onClick={() => { dismiss(); setMergeSource(id); }}>合并标签页…</button>}
+      {group.length > 1 && <button role="menuitem" onClick={() => { dismiss(); workspace.separate(id); }}>拆分为独立标签页</button>}
+    </>;
+  };
   const showConnectionMenu = (event: React.MouseEvent, profile: HostProfile, source: 'sidebar' | 'history' | 'tab' = 'sidebar', sessionId?: string) => { event.preventDefault(); event.stopPropagation(); setContext(null); setConnectionMenu({x:event.clientX,y:event.clientY,profile:manager.catalog.find(item => item.id === profile.id) || profile,source,sessionId,targetTabId:!active && event.currentTarget.closest('.connection-home') ? activeId : undefined}); };
   const showConnection = (profile?: HostProfile, targetTabId?: string) => { setConnectionError(''); setQuickType('ssh'); setConnection({ profile, tabId: targetTabId || (!active && tabs.includes(activeId) ? activeId : undefined) }); };
   const chooseSearchHit = (session: SessionInfo, query: string, index: number, hit: TerminalHit) => {
@@ -556,15 +582,12 @@ export default function App() {
         {activeTransfers.length > 0 && <span className="transfer-count" aria-label={`${activeTransfers.length} 个传输任务进行中`}>{activeTransfers.length}</span>}
       </button>
       <IconButton title={`${commandsVisible && !zen ? '收起命令库' : '展开命令库'} · ${shortcutLabel(settings.shortcuts.commands)}`} active={commandsVisible && !zen} onClick={toggleCommands}><SquareTerminal size={16} /></IconButton><IconButton title="设置" onClick={() => (setSettingsPage(undefined), setSettingsOpen(true))}>⚙</IconButton>{!isPreview && <div className="window-controls"><button type="button" title="最小化" aria-label="最小化窗口" onClick={() => api.minimize()}><Minus size={14} strokeWidth={1.3} /></button><button type="button" title={`最大化 / 还原${settings.shortcuts.maximize ? ` · ${shortcutLabel(settings.shortcuts.maximize)}` : ''}`} aria-label="最大化或还原窗口" onClick={() => api.maximize()}><Square size={12} strokeWidth={1.2} /></button><button type="button" className="window-close" title="关闭窗口" aria-label="关闭窗口" onClick={() => api.closeWindow()}><X size={16} strokeWidth={1.3} /></button></div>}</header>
-    <div className="workspace-body"><div className="workspace-content"><div className="tabbar" role="tablist" aria-label="终端标签">{tabs.map(tabId => {
-      const session = sessions.find(item => (item.tabId || item.id) === tabId);
-      const selected = activeTabId === tabId;
-      return <div role="tab" tabIndex={0} aria-selected={selected} key={tabId} data-workspace-tab={tabId} data-tab-color={tabColors[tabId]} style={{'--tab-color': tabColors[tabId]} as React.CSSProperties} data-tab-kind={session ? 'terminal' : 'home'} className={`terminal-tab${selected ? ' active' : ''}`} onContextMenu={event => { if (session && isSshSession(session)) showConnectionMenu(event,session.profile,'tab',session.id); else { event.preventDefault(); setTabMenu({ tabId, x: event.clientX, y: event.clientY }); } }} onClick={() => setActiveId(session?.id || tabId)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setActiveId(session?.id || tabId); } }}>
-        <span aria-hidden="true" style={{ color: !session || closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }}>{session ? '●' : '○'}</span><span>{session ? sessionName(session) : '新标签页'}</span><button className="tab-close" title="关闭标签页" aria-label={`关闭${session ? sessionName(session) : '新标签页'}`} onClick={event => { event.stopPropagation(); closeTab(tabId); }} onKeyDown={event => event.stopPropagation()}>×</button>
-      </div>;
-    })}
-      <IconButton title="新建标签页" onClick={openNewTab}>+</IconButton>
-    </div>
+    <div className="workspace-body"><div className="workspace-content">
+    <TerminalTabs workspace={workspace} colors={tabColors} closed={closed} create={openNewTab} close={closeTab}
+      menu={(event, tabId, session) => {
+        if (session && isSshSession(session)) showConnectionMenu(event, session.profile, 'tab', session.id);
+        else { event.preventDefault(); setTabMenu({ tabId, x: event.clientX, y: event.clientY }); }
+      }} />
     {transferPanel && <div className="transfer-popover" role="dialog" aria-label="传输管理">
       <TransferWorkspace transfers={transfers} busyIds={busyTransfers} onClose={() => { closeTransfers(); transferButton.current?.focus(); }}
         focusRequest={transferPanel.focusRequest} cancel={controlTransfer} retry={retryTransfer} context={showTransferMenu}
@@ -586,13 +609,21 @@ export default function App() {
           setKeepDownloads(!keepDownloads);
         }} />
     </div>}
-    <section className="terminal-region" ref={terminalRegion} inert={allSearch !== null}>{sessions.map(session => <div className={`terminal-instance${session.id !== activeId ? ' hidden' : ''}`} key={session.tabId || session.id} data-terminal-session={session.id} data-session-kind={session.kind || 'ssh'} data-active={session.id === activeId} style={{background:terminalBackground(settings.theme,settings.terminalPalette)}}><TerminalView session={session} settings={settings} active={session.id === activeId} disconnected={!!closed[session.id]} reconnecting={!!(isLocalSession(session) ? localManager.pending : manager.pending)[session.tabId || session.id]} reconnectError={(isLocalSession(session) ? localManager.errors : manager.reconnectErrors)[session.tabId || session.id]} onReconnect={() => void reopenSession(session)} onCancelReconnect={() => isLocalSession(session) ? localManager.cancel(session.tabId || session.id) : void manager.cancel(session.tabId || session.id)} onSudoPassword={isSshSession(session) ? () => void manager.sudo(session) : undefined} onCommandSender={registerCommandSender} onSearchTarget={registerSearchTarget} onSearchAll={setAllSearch} onFontSizeChange={size => { const next = { ...settings, fontSize: size }; setSettings(next); void api.saveSettings(next).catch(e => notify(errorText(e), true)); }} /></div>)}{!active && <><ConnectionHome key={activeId} onContextMenu={(event, profile) => showConnectionMenu(event, profile, 'history')} history={history} showHistory={settings.showConnectionHistory} connectShortcut={shortcutLabel(settings.shortcuts.connect)} onCreate={() => showConnection()} onPick={profile => void manager.direct(profile, true, activeId)} />{initialError && <div className="form-error">{initialError}</div>}</>}</section><button className="zen-exit" onClick={() => setZen(false)}>退出专注模式 · {shortcutLabel(settings.shortcuts.zen)}</button>
+    <TerminalGrid workspace={workspace} region={terminalRegion} sessions={sessions} closed={closed}
+      colors={tabColors} close={closeTab} inert={allSearch !== null} background={terminalBackground(settings.theme,settings.terminalPalette)}
+      render={(session, visible) => <TerminalView session={session} settings={settings} active={session.id === activeId} visible={visible} disconnected={!!closed[session.id]} reconnecting={!!(isLocalSession(session) ? localManager.pending : manager.pending)[session.tabId || session.id]} reconnectError={(isLocalSession(session) ? localManager.errors : manager.reconnectErrors)[session.tabId || session.id]} onReconnect={() => void reopenSession(session)} onCancelReconnect={() => isLocalSession(session) ? localManager.cancel(session.tabId || session.id) : void manager.cancel(session.tabId || session.id)} onSudoPassword={isSshSession(session) ? () => void manager.sudo(session) : undefined} onCommandSender={registerCommandSender} onSearchTarget={registerSearchTarget} onSearchAll={setAllSearch} onFontSizeChange={size => { const next = { ...settings, fontSize: size }; setSettings(next); void api.saveSettings(next).catch(e => notify(errorText(e), true)); }} />}>
+      {!active && <><ConnectionHome key={activeId} onContextMenu={(event, profile) => showConnectionMenu(event, profile, 'history')} history={history} showHistory={settings.showConnectionHistory} connectShortcut={shortcutLabel(settings.shortcuts.connect)} onCreate={() => showConnection()} onPick={profile => void manager.direct(profile, true, activeId)} />{initialError && <div className="form-error">{initialError}</div>}</>}
+    </TerminalGrid>
+    <button className="zen-exit" onClick={() => setZen(false)}>退出专注模式 · {shortcutLabel(settings.shortcuts.zen)}</button>
     <><div className="splitter" hidden={!showFiles} role="separator" aria-label="调整文件管理高度" aria-orientation="horizontal" onPointerDown={resizeFiles} /><section id="file-manager" className="files-area" hidden={!showFiles} style={{ height: filesHeight }}><div className="files-section-bar"><span>文件管理</span><span className="muted">{active && isLocalSession(active) ? '本地文件' : '本地 ⇄ 远程'}</span><span className="toolbar-spacer" /><button type="button" className="files-collapse" title="本地和远程各选一个文本文件进行比较" disabled={!comparison} onClick={() => activeSsh && setCompare({ local: selection.local[0], remote: selection.remote[0], sessionId: activeSsh.id, connection: activeSsh.profile.name })}>比较文件</button><button type="button" className="files-collapse" title="收起文件管理" aria-label="收起文件管理" onClick={() => setFilesVisible(false)}><ChevronDown size={14} /><span>收起</span></button></div><div className="dual-files">{(['local', 'remote'] as const).map(side => <FilePane key={side} side={side} sessionId={fileSessionId} listing={side === 'local' ? local : remote} loading={loading[side]} error={fileErrors[side]} selected={selection[side]} connected={side === 'local' || remoteConnected} unavailableMessage={side === 'remote' && active && isLocalSession(active) ? '本地终端不使用远程文件。连接 SSH 服务器后可浏览远程目录。' : undefined} trail={trails.current.get(side === 'local' ? 'local' : fileSessionId)} favorites={() => setFavorites(side)} load={(path, index) => navigateFiles(side, path, index)} refresh={() => void loadFiles(side, listingsRef.current[side].path)} select={paths => setSelection(prev => ({ ...prev, [side]: paths }))} context={(event, entry) => showFileMenu(event, side, entry)} following={!!following[fileSessionId]} toggleFollow={toggleFollow} followStatus={followStatus[fileSessionId]} open={entry => openFile(side, entry)} drop={event => receiveDrop(side, event)} chooseFolder={async () => { try { const [path] = await api.chooseFiles({ directory: true, title: '选择本地目录' }); if (path) void loadFiles('local', path); } catch (e) { notify(errorText(e), true); } }} chooseUpload={() => void chooseUpload()} />)}</div></section></>
     </div><div id="command-library-dock" className="commands-dock" hidden={!commandsVisible}>
       {commandLoadError && <div className="command-load-error" role="alert"><span>{commandLoadError}</span><button className="text-button" onClick={() => void refreshCommands().catch(() => {})}>重新加载</button></div>}
       <CommandSidebar scopeConnectionId={activeSsh && manager.catalog.some(profile => profile.id === activeSsh.profile.id && !sameConnection(profile,activeSsh.profile)) ? '' : undefined} library={commandLibrary} connections={manager.catalog} activeSession={active} connected={connected} onRefresh={refreshCommands} onSend={sendSavedCommand} onClose={() => setCommandsVisible(false)} onModalChange={setCommandModalOpen} />
     </div></div><footer className="statusbar"><span className="status-product">GooeShell</span><span className="status-note">{active ? closed[active.id] || sessionAddress(active) : isPreview ? '浏览器演示 · 未连接服务器' : '就绪'} </span>{active && (closed[active.id] || isSshSession(active)) && <button onClick={() => closed[active.id] ? void reopenSession(active) : isSshSession(active) && showConnection(manager.catalog.find(profile => profile.id === active.profile.id) || active.profile)}>{closed[active.id] ? (isLocalSession(active) ? '重新打开' : '重新连接') : '连接设置'}</button>}{externalEdits.length > 0 && <button onClick={() => setExternalOpen(true)}>外部编辑 {externalEdits.length}{externalEdits.some(item => item.state === 'conflict' || item.state === 'error' || item.state === 'paused') ? ' · 待处理' : ''}</button>}<span className="status-right">{active ? sessionEncoding(active).toUpperCase() : 'UTF-8'}　·　{settings.fontSize}px　·　{version}</span></footer></main>
     {!active && localManager.pending[activeId] && !connection && <div className="connection-pending" role="status"><span>正在打开本地终端…</span><button className="button small secondary" onClick={() => localManager.cancel(activeId)}>取消打开</button></div>}
+    {mergeSource && <Modal title="合并标签页" close={() => setMergeSource(null)}>
+      <MergeTargets workspace={workspace} source={mergeSource} close={() => setMergeSource(null)} />
+    </Modal>}
     {allSearch !== null && <Modal title="搜索所有终端" close={() => { setAllSearch(null); requestAnimationFrame(focusActiveTerminal); }}>
       <TerminalSearch initial={allSearch} sessions={sessions} targets={searchTargets.current} choose={chooseSearchHit} />
     </Modal>}
@@ -627,11 +658,13 @@ export default function App() {
     {keyPush && <KeyPushDialog profile={keyPush.profile} credentials={keyPush.credentials} onClose={() => setKeyPush(null)} onApplied={async profile => { await manager.refresh(); setConnection(previous => previous ? {...previous, profile} : {profile}); notify('此连接已改用密钥登录，下次连接生效'); }} />}
     {hostKey && <Modal title={hostKey.role === 'jump' ? (hostKey.previousFingerprint ? '跳板机指纹发生变化' : '确认跳板机身份') : (hostKey.previousFingerprint ? '服务器指纹发生变化' : '确认服务器身份')} compact close={() => { void api.confirmHostKey(hostKey.requestId, 'reject'); setHostKeys(current => current.filter(question => question.requestId !== hostKey.requestId)); }} footer={<><button className="button secondary" onClick={() => { void api.confirmHostKey(hostKey.requestId, 'reject'); setHostKeys(current => current.filter(question => question.requestId !== hostKey.requestId)); }}>取消连接</button><button className="button secondary" onClick={() => { void api.confirmHostKey(hostKey.requestId, 'once'); setHostKeys(current => current.filter(question => question.requestId !== hostKey.requestId)); }}>仅信任本次</button>{hostKey.saveAllowed !== false && <button className="button primary" onClick={() => { void api.confirmHostKey(hostKey.requestId, 'save'); setHostKeys(current => current.filter(question => question.requestId !== hostKey.requestId)); }}>信任并保存</button>}</>}><div className="modal-body"><p className="sudo-description">{hostKey.host}:{hostKey.port}</p><p className="settings-description">{hostKey.role === 'jump' ? '这是跳板机的 SSH 指纹，确认后才会连接目标服务器。' : '请核对目标服务器提供的 SSH 指纹。'}{hostKey.via && <><br />经由：{hostKey.via}</>}</p><div className="trust-fingerprint">{hostKey.fingerprint}</div>{hostKey.previousFingerprint && <><p className="file-operation-warning">此指纹与上次记录不一致。请先确认服务器是否更换过密钥。</p><div className="trust-fingerprint" style={{ color: 'var(--text-muted)' }}>上次：{hostKey.previousFingerprint}</div></>}</div></Modal>}
     {tabMenu && <FileContextMenu x={tabMenu.x} y={tabMenu.y} label="终端标签" close={() => setTabMenu(null)}>
+      {layoutActions(tabMenu.tabId)}
       <div className="menu-caption">标签颜色</div>{colorChoices(tabMenu.tabId)}
     </FileContextMenu>}
     {connectionMenu && <div ref={connectionMenuElement} className="context-menu connection-context-menu" role="menu" aria-label="连接操作" style={{left:connectionMenu.x,top:Math.max(5,connectionMenu.y)}} onClick={event => event.stopPropagation()}><div className="menu-caption">{menuSession?.profile.name || connectionMenu.profile.name}</div><div className="connection-menu-endpoint">{(menuSession?.profile || connectionMenu.profile).username}@{(menuSession?.profile || connectionMenu.profile).host}:{(menuSession?.profile || connectionMenu.profile).port}</div>
       {menuSession && !sameConnection(menuSession.profile, connectionMenu.profile) && <div className="connection-menu-note">此终端仍使用原地址；编辑连接设置将打开已保存的新配置。</div>}
-      {connectionMenu.source === 'tab' && <><button role="menuitem" disabled={!menuSession} onClick={() => { if (menuSession) { setActiveId(menuSession.id); if (closed[menuSession.id]) void manager.reconnect(menuSession); } setConnectionMenu(null); }}>{menuSession && closed[menuSession.id] ? '重新连接此终端' : '切换到此终端'}</button><button role="menuitem" disabled={!menuSession} onClick={() => { if (menuSession) void manager.duplicate(menuSession); setConnectionMenu(null); }}>新建同名终端</button>{menuSession && colorChoices(menuSession.tabId || menuSession.id)}</>}
+      {connectionMenu.source === 'sidebar' && <button role="menuitem" onClick={() => { void manager.direct(connectionMenu.profile, true); setConnectionMenu(null); }}>新建终端</button>}
+      {connectionMenu.source === 'tab' && <><button role="menuitem" disabled={!menuSession} onClick={() => { if (menuSession) { setActiveId(menuSession.id); if (closed[menuSession.id]) void manager.reconnect(menuSession); } setConnectionMenu(null); }}>{menuSession && closed[menuSession.id] ? '重新连接此终端' : '切换到此终端'}</button><button role="menuitem" disabled={!menuSession} onClick={() => { if (menuSession) void manager.duplicate(menuSession); setConnectionMenu(null); }}>新建同名终端</button>{menuSession && layoutActions(menuSession.tabId || menuSession.id)}{menuSession && colorChoices(menuSession.tabId || menuSession.id)}</>}
       <button role="menuitem" onClick={() => { showConnection(connectionMenu.profile,connectionMenu.targetTabId); setConnectionMenu(null); }}>连接设置…</button>
       {connectionMenu.source === 'history' && <button role="menuitem" onClick={() => { void api.deleteHistory(connectionMenu.profile.id).then(manager.refresh).catch(error => notify(errorText(error),true)); setConnectionMenu(null); }}>删除这条最近记录</button>}
     </div>}

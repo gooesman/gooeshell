@@ -26,6 +26,7 @@ test('full App creates independent home tabs, connects in place, and preserves c
   for (const name of ['onlineRefreshShortcutPreservesWorkspace', 'homeRefreshShortcutPreservesWorkspace', 'settingsRefreshShortcutPreservesDraft']) assert.equal(result.checks[name], true, name);
   assert.equal(result.checks.simplifiedToolbarAndSettingsEntry, true);
   assert.equal(result.checks.crossTabSearch, true);
+  for (const name of ['tabDragReorder', 'nestedTabMerge', 'paneResizeAndInput', 'paneDetachAndClose', 'menuMergeAndUngroup']) assert.equal(result.checks[name], true, name);
   assert.equal(result.checks.searchRetainsFocus, true);
   assert.equal(result.checks.searchEnterIsolation, true);
   assert.equal(result.checks.tabColorReconnect, true);
