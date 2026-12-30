@@ -98,6 +98,30 @@ async function checkTerminalPanes(first, second, third) {
   assert.deepEqual(await tabOrder(), [thirdTab, firstTab, secondTab]);
   result.checks.tabDragReorder = true;
 
+  phase = 'flat tab colors follow the interface theme';
+  for (const [id, color] of [[firstTab, '橙色'], [secondTab, '紫色']]) {
+    await context(tab(id)); await mouse(`.tab-colors button[aria-label="${color}"]`);
+  }
+  await mouse(tab(secondTab));
+  const fills = [];
+  for (const theme of ['light', 'dark']) {
+    await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+    await picture(theme + '-colored-tabs');
+    const tabs = await evaluate(`[...document.querySelectorAll('.terminal-tab[data-tab-color]')].map(tab => {
+      const css = getComputedStyle(tab);
+      return { fill: css.backgroundColor, shadow: css.boxShadow, border: css.borderColor };
+    })`);
+    assert.equal(tabs.length, 2);
+    assert.notEqual(tabs[0].fill, tabs[1].fill);
+    for (const css of tabs) {
+      assert.equal(css.shadow, 'none');
+      assert.equal(css.border, 'rgba(0, 0, 0, 0)');
+    }
+    fills.push(tabs.map(css => css.fill));
+  }
+  assert.notDeepEqual(fills[0], fills[1]);
+  result.checks.flatTabColors = true;
+
   phase = 'merge right, then merge below the right terminal';
   await mouse(tab(firstTab));
   await evaluate(`window.fixturePaneTerms = window.__appConnectionTerminals.filter(term => term.element?.isConnected);
@@ -106,6 +130,9 @@ async function checkTerminalPanes(first, second, third) {
   await drag(tab(secondTab), await pointAt(pane(first), .85));
   assert.equal(await activeSession(), second);
   assert.equal((await tabOrder()).length, 2);
+  assert.deepEqual(await evaluate(`['${pane(first)}', '${pane(second)}'].map(selector =>
+    getComputedStyle(document.querySelector(selector + ' .pane-header')).backgroundColor)`), fills[1],
+    'split headers match inactive and active tab colors');
   await drag(tab(thirdTab), await pointAt(pane(second), .5, .85));
   assert.equal(await activeSession(), third);
   assert.equal((await tabOrder()).length, 1);

@@ -30,6 +30,7 @@ test('full App creates independent home tabs, connects in place, and preserves c
   assert.equal(result.checks.searchRetainsFocus, true);
   assert.equal(result.checks.searchEnterIsolation, true);
   assert.equal(result.checks.tabColorReconnect, true);
+  assert.equal(result.checks.flatTabColors, true);
   assert.equal(result.checks.sidebarBatchManagement, true);
   assert.equal(result.checks.maximizeShortcutPreservesWorkspace, true);
   assert.equal(result.checks.pasteQueueOverridesCustomAppShortcut, true);

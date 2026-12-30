@@ -122,12 +122,13 @@ export function TerminalGrid({ workspace, region, sessions, closed, colors, clos
         data-pane-tab={id} data-active={active} data-visible={visible}
         className={'terminal-instance' + (!visible ? ' hidden' : box ? ' split-pane' : '')}
         style={{ background, ...box }} onPointerDownCapture={focus} onFocusCapture={focus}>
-        {box && <div className="pane-header" title={sessionAddress(session) + ' · 拖到其他窗格中央交换位置，拖到边缘分屏'} onPointerDown={e => {
+        {box && <div className="pane-header" data-tab-color={colors[id]} style={{ '--tab-color': colors[id] } as React.CSSProperties}
+          title={sessionAddress(session) + ' · 拖到其他窗格中央交换位置，拖到边缘分屏'} onPointerDown={e => {
           if (!begin(e, id)) return;
           e.currentTarget.parentElement?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.focus({ preventScroll: true });
         }}>
           <i style={{ background: closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }} />
-          <span style={{ color: colors[id] }}>{sessionName(session)}</span>
+          <span>{sessionName(session)}</span>
           <button title="移到独立标签页" aria-label="移到独立标签页" onClick={() => detach(id)}><ArrowUpRight size={14} /></button>
           <button title="关闭此终端" aria-label="关闭此终端" onClick={() => close(id)}><X size={14} /></button>
         </div>}

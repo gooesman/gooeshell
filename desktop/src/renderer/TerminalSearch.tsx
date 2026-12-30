@@ -64,7 +64,13 @@ export function TerminalSearch({ initial, sessions, targets, choose }: {
   </div>;
 }
 
-const colors = { 红色: '#e56a68', 橙色: '#df923e', 绿色: '#44a776', 蓝色: '#538ce6', 紫色: '#a277df' };
+const colors = {
+  红色: 'light-dark(#bd454b, #ed858a)',
+  橙色: 'light-dark(#b46516, #e7a65f)',
+  绿色: 'light-dark(#248158, #64c695)',
+  蓝色: 'light-dark(#376fc2, #80adf2)',
+  紫色: 'light-dark(#8050bd, #b897ee)',
+};
 export function TabColors({ value, change }: { value?: string; change: (color: string) => void }) {
   return <div className="tab-colors" role="group" aria-label="标签颜色">
     {Object.entries(colors).map(([label, color]) => <button key={color} type="button" role="menuitemradio"
