@@ -158,6 +158,15 @@ async function checkTerminalPanes(first, second, third) {
   assert.deepEqual(await Promise.all([first, second, third].map(bounds)), original);
   result.checks.paneSwapAndCancel = true;
 
+  phase = 'move the full-height pane to the right of the stacked pair';
+  const rightEdge = await pointAt('.terminal-region', 1, .75);
+  await drag(header(first), { ...rightEdge, x: rightEdge.x - 5 });
+  const [rightTall, upperLeft, lowerLeft] = await Promise.all([first, second, third].map(bounds));
+  assert.ok(upperLeft.bottom <= lowerLeft.top && upperLeft.left === lowerLeft.left && upperLeft.right === lowerLeft.right);
+  assert.ok(upperLeft.right <= rightTall.left && upperLeft.top === rightTall.top && lowerLeft.bottom === rightTall.bottom);
+  assert.ok(await hasKeyboard(first), 'full-height right pane retains keyboard focus');
+  await picture('dark-right-tall-panes');
+
   phase = 'move headers between nested branches and the outer edge of the workspace';
   await drag(header(third), await pointAt(pane(second), .85));
   const top = await pointAt('.terminal-region', .25, 0);
@@ -166,6 +175,16 @@ async function checkTerminalPanes(first, second, third) {
   assert.ok(wide.bottom <= bottomLeft.top && bottomLeft.top === bottomRight.top);
   assert.ok(wide.left === bottomLeft.left && wide.right === bottomRight.right && bottomLeft.right <= bottomRight.left);
   await picture('dark-top-wide-panes');
+  phase = 'move the full-width pane below the side-by-side pair';
+  const bottomEdge = await pointAt('.terminal-region', .75, 1);
+  await drag(header(first), { ...bottomEdge, y: bottomEdge.y - 5 });
+  const [bottomWide, upperA, upperB] = await Promise.all([first, second, third].map(bounds));
+  assert.ok(upperA.right <= upperB.left && upperA.top === upperB.top && upperA.bottom === upperB.bottom);
+  assert.ok(upperA.bottom <= bottomWide.top && upperA.left === bottomWide.left && upperB.right === bottomWide.right);
+  assert.ok(await hasKeyboard(first), 'full-width bottom pane retains keyboard focus');
+  await picture('dark-bottom-wide-panes');
+
+  phase = 'restore the full-height left pane by dragging between branches';
   await drag(header(first), await pointAt(pane(second), .15));
   await drag(header(third), await pointAt(pane(second), .5, .85));
   const [tall, topRight, lowerRight] = await Promise.all([first, second, third].map(bounds));
