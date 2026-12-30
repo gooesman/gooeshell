@@ -55,9 +55,9 @@
 .connection-sidebar .sidebar-bottom button > svg { flex-shrink: 0; }
 .connection-sidebar .sidebar-bottom kbd { white-space: nowrap; font-size: 8px; }
 .connection-sidebar.collapsed .sidebar-actions .item-label { display: none; }
-.sidebar.connection-sidebar.collapsed .connection-heading { display: flex; justify-content: center; padding: 0 7px 9px; }
+.sidebar.connection-sidebar.collapsed .connection-heading { display: flex; justify-content: center; padding: 0 2px 9px; }
 .sidebar.connection-sidebar.collapsed .connection-heading > span { display: none; }
-.sidebar.connection-sidebar.collapsed .connection-heading .icon-button { width: 20px; height: 26px; }
+.sidebar.connection-sidebar.collapsed .connection-heading .icon-button { min-width: 0; width: 24px; height: 26px; padding: 0; }
 .connection-sidebar.collapsed .connection-group { margin-bottom: 8px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 .connection-sidebar.collapsed .connection-group:last-child { border: 0; }
 .connection-sidebar.collapsed .hosts { overflow-x: hidden; }

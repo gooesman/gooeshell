@@ -1,5 +1,5 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Columns2, Plus, Rows2, Ungroup } from 'lucide-react';
+import { Columns2, Plus, Rows2, Ungroup, X } from 'lucide-react';
 import { sessionAddress, sessionName } from '../shared/sessions';
 import type { SessionInfo } from '../shared/types';
 import { detachPane, leaves, mergePage, movePage, syncTabs, type Edge, type Pane } from './terminal-layout';
@@ -12,6 +12,21 @@ export function useTerminalPages(sessions: SessionInfo[]) {
   const tabs = useMemo(() => groups.flat(), [groups]);
   const [activeId, setActiveId] = useState(tabs[0]);
   const byTab = useMemo(() => new Map(sessions.map(s => [s.tabId || s.id, s])), [sessions]);
+  // Session order survives page moves, pane swaps and reconnects.
+  const serials = useMemo(() => {
+    const names = new Map<string, string[]>();
+    for (const [id, session] of byTab) {
+      const name = sessionName(session);
+      const ids = names.get(name);
+      if (ids) ids.push(id);
+      else names.set(name, [id]);
+    }
+    const result = new Map<string, number>();
+    for (const ids of names.values()) {
+      if (ids.length > 1) ids.forEach((id, i) => result.set(id, i + 1));
+    }
+    return result;
+  }, [byTab]);
   const activeTabId = sessions.find(s => s.id === activeId)?.tabId || activeId;
   const selected = groups.findIndex(ids => ids.includes(activeTabId));
 
@@ -39,7 +54,7 @@ export function useTerminalPages(sessions: SessionInfo[]) {
     setPages(current => current.flatMap(page => leaves(page).includes(id) ? leaves(page) : [page]));
     activate(id);
   };
-  return { tabs, setTabs, activeTabId, activeId, setActiveId, byTab, groups, heads, selected,
+  return { tabs, setTabs, activeTabId, activeId, setActiveId, byTab, serials, groups, heads, selected,
     page: pages[selected], setPages, activate, merge, detach, separate };
 }
 
@@ -95,6 +110,7 @@ export function TerminalTabs({ workspace, colors, closed, menu, close, create }:
     {heads.map((id, i) => {
       const group = groups[i], session = byTab.get(id);
       const title = session ? sessionName(session) : '新标签页';
+      const serial = workspace.serials.get(id);
       return <div role="tab" tabIndex={0} aria-selected={i === selected} key={group[0]} data-workspace-tab={id}
         data-tab-color={colors[id]} style={{ '--tab-color': colors[id] } as React.CSSProperties}
         data-tab-kind={session ? 'terminal' : 'home'} className={'terminal-tab' + (i === selected ? ' active' : '')}
@@ -103,14 +119,15 @@ export function TerminalTabs({ workspace, colors, closed, menu, close, create }:
         onContextMenu={event => menu(event, id, session)}
         onClick={e => { if (!dragged.current || !e.detail) activate(id); }}
         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(id); } }}>
-        <span aria-hidden="true" style={{ color: !session || closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }}>{session ? '●' : '○'}</span>
+        <span className="tab-status" aria-hidden="true" style={{ color: !session || closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }} />
         <span>{title}</span>
+        {serial && <small className="tab-serial">{serial}</small>}
         {group.length > 1 ? <button className="tab-close tab-group" title="拆分为独立标签页"
           onClick={e => { e.stopPropagation(); separate(id); }} onKeyDown={e => e.stopPropagation()}><Ungroup size={13} />{group.length}</button>
-          : <button className="tab-close" title="关闭标签页" aria-label={'关闭' + title} onClick={e => { e.stopPropagation(); close(id); }} onKeyDown={e => e.stopPropagation()}>×</button>}
+          : <button className="tab-close" title="关闭标签页" aria-label={'关闭' + title + (serial ? ' ' + serial : '')} onClick={e => { e.stopPropagation(); close(id); }} onKeyDown={e => e.stopPropagation()}><X size={13} strokeWidth={1.8} /></button>}
       </div>;
     })}
-    <button type="button" className="icon-button" title="新建标签页" aria-label="新建标签页" onClick={create}><Plus size={15} strokeWidth={1.7} /></button>
+    <button type="button" className="icon-button" title="新建标签页" aria-label="新建标签页" onClick={create}><Plus size={17} strokeWidth={1.7} /></button>
     {drop && ('edge' in drop ? <div className="pane-drop" style={drop.style}><span>放在{sideName[drop.edge]}侧</span></div> :
       <div className="tab-insertion" style={drop.style} />)}
   </div>;

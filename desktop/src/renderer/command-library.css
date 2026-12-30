@@ -3,7 +3,7 @@
 .command-sidebar-header { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 8px 12px; gap: 6px; border-bottom: 1px solid var(--border); }
 .command-sidebar-header > span { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .command-sidebar-header > div, .command-group-tools, .command-card-heading > div { display: flex; align-items: center; }
-.command-sidebar .icon-button { width: 27px; height: 27px; min-width: 27px; border-radius: 7px; }
+.command-sidebar .icon-button { width: 27px; height: 27px; min-width: 27px; padding: 0; border-radius: 7px; }
 .command-sidebar-filters { padding: 12px; display: flex; flex-direction: column; gap: 9px; }
 .command-sidebar-filters select { width: 100%; min-width: 0; border-radius: 8px; }
 .command-search { display: flex; align-items: center; gap: 7px; padding: 0 8px; border: 1px solid var(--border); background: var(--surface-sunken); border-radius: 8px; color: var(--text-subtle); }

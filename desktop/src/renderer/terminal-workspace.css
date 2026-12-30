@@ -1,5 +1,5 @@
 .terminal-tab, .pane-header, .pane-divider { touch-action: none; user-select: none; }
-.terminal-tab .tab-group { display: flex; align-items: center; gap: 4px; color: var(--text-muted); }
+.terminal-tab .tab-group { gap: 4px; color: var(--text-muted); }
 .tab-insertion, .pane-drop {
   position: fixed; z-index: 120; pointer-events: none; border-radius: 8px;
 }
@@ -29,7 +29,9 @@
 .pane-header span, .merge-target strong, .merge-target span {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.pane-header span, .merge-target > div { flex: 1; min-width: 0; }
+.pane-header .tab-serial { margin-left: 4px; }
+.pane-header button:first-of-type { margin-left: auto; }
+.merge-target > div { flex: 1; min-width: 0; }
 .pane-header button { display: grid; place-items: center; padding: 5px; border-radius: 5px; }
 .pane-header button:hover { color: var(--text); background: var(--border-strong); }
 .pane-divider {

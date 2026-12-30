@@ -1,8 +1,12 @@
 
-.quick-connect-type { display: flex; gap: 4px; margin: 22px 24px 0; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.quick-connect-type { display: flex; gap: 4px; margin: 22px 23px 0; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .quick-connect-type button { flex: 1; padding: 10px 16px; border: 0; border-radius: 7px; color: var(--text-muted); background: transparent; font: inherit; cursor: pointer; }
 .quick-connect-type button[aria-pressed="true"] { color: var(--text); background: var(--surface-raised); }
 .quick-connect-type button:disabled { cursor: default; }
+@media (max-height: 700px) {
+  .quick-connect-type { margin-inline: 20px; }
+  .connection-manager-dialog:has(> .quick-connect-type) > .modal-header { padding-inline: 20px; }
+}
 .connection-form[hidden], .quick-connect-local[hidden] { display: none !important; }
 .local-terminal-launcher { display: grid; gap: 20px; width: 100%; text-align: left; }
 .local-shell-field, .local-cwd-field { display: flex; flex-direction: column; gap: 9px; min-width: 0; color: var(--text); font-size: 13px; }

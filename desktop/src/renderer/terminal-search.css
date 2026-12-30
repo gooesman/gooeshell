@@ -1,12 +1,15 @@
 .terminal-tab[data-tab-color], .pane-header[data-tab-color] {
-  background: color-mix(in srgb, var(--tab-color) 13%, var(--surface));
+  background: color-mix(in srgb, var(--tab-color) 5%, var(--surface));
   color: var(--text);
 }
+.terminal-tab[data-tab-color]:not(.active) {
+  border-color: color-mix(in srgb, var(--tab-color) 35%, var(--border));
+}
 .terminal-tab[data-tab-color]:hover, .pane-header[data-tab-color]:hover {
-  background: color-mix(in srgb, var(--tab-color) 20%, var(--surface));
+  background: color-mix(in srgb, var(--tab-color) 12%, var(--surface));
 }
 .terminal-tab.active[data-tab-color], .split-pane[data-active=true] .pane-header[data-tab-color] {
-  background: color-mix(in srgb, var(--tab-color) 28%, var(--surface-selected));
+  background: color-mix(in srgb, var(--tab-color) 18%, var(--surface-selected));
   border-color: transparent;
   box-shadow: none;
   font-weight: 600;

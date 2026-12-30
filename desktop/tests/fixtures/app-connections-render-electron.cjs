@@ -83,6 +83,37 @@ async function sidebarSettings() {
 const connectCount = () => evaluate(`window.appConnectionsFixture.calls.filter(call => call.method === 'connect').length`);
 const historySelector = '[aria-label="最近连接"] .recent-connection';
 const activeSession = () => evaluate(`document.querySelector('[data-terminal-session][data-active="true"]')?.dataset.terminalSession || ''`);
+const tabSerials = () => evaluate(`[...document.querySelectorAll('.terminal-tab .tab-serial')].map(node => node.innerText.trim())`);
+async function checkWorkspaceIdentity() {
+  const layout = await evaluate(`(() => {
+    const identity = document.querySelector('.workspace-identity');
+    const baseline = selector => {
+      const marker = document.createElement('i');
+      marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+      identity.querySelector(selector).prepend(marker);
+      const y = marker.getBoundingClientRect().bottom;
+      marker.remove();
+      return y;
+    };
+    const controls = [...document.querySelectorAll('.terminal-tab, .tabbar > .icon-button')].map(node => {
+      const box = node.getBoundingClientRect();
+      const css = getComputedStyle(node);
+      return { height: box.height, center: box.top + box.height / 2, fill: css.backgroundColor, border: css.borderColor };
+    });
+    return { title: baseline('.workspace-title'), address: baseline('.breadcrumb'), controls };
+  })()`);
+  assert.ok(layout.title > 0 && Math.abs(layout.title - layout.address) < 1, 'terminal name and address must share a text baseline');
+  assert.equal(layout.controls.length, 3);
+  for (const control of layout.controls) {
+    assert.equal(control.height, 32);
+    assert.equal(control.center, layout.controls[0].center);
+  }
+  assert.notEqual(layout.controls[0].border, 'rgba(0, 0, 0, 0)', 'inactive tab has a subtle outline');
+  assert.equal(layout.controls[1].border, 'rgba(0, 0, 0, 0)', 'active tab has a flat fill');
+  assert.notEqual(layout.controls[2].fill, 'rgba(0, 0, 0, 0)', 'new tab button has a persistent background');
+  assert.notEqual(layout.controls[0].fill, layout.controls[1].fill, 'selected tab stands apart from its neighbor');
+  result.checks.workspaceIdentity = true;
+}
 async function checkTerminalPanes(first, second, third) {
   const tab = id => `[data-workspace-tab="${id}"]`;
   const pane = id => `[data-terminal-session="${id}"]`;
@@ -96,6 +127,7 @@ async function checkTerminalPanes(first, second, third) {
   phase = 'reorder three same-name terminals by dragging the last before the first';
   await drag(tab(thirdTab), await pointAt(tab(firstTab), .15));
   assert.deepEqual(await tabOrder(), [thirdTab, firstTab, secondTab]);
+  assert.deepEqual(await tabSerials(), ['3', '1', '2'], 'dragging a tab preserves its terminal number');
   result.checks.tabDragReorder = true;
 
   phase = 'flat tab colors follow the interface theme';
@@ -109,14 +141,14 @@ async function checkTerminalPanes(first, second, third) {
     await picture(theme + '-colored-tabs');
     const tabs = await evaluate(`[...document.querySelectorAll('.terminal-tab[data-tab-color]')].map(tab => {
       const css = getComputedStyle(tab);
-      return { fill: css.backgroundColor, shadow: css.boxShadow, border: css.borderColor };
+      return { fill: css.backgroundColor, shadow: css.boxShadow, border: css.borderColor, width: css.borderWidth };
     })`);
     assert.equal(tabs.length, 2);
     assert.notEqual(tabs[0].fill, tabs[1].fill);
-    for (const css of tabs) {
-      assert.equal(css.shadow, 'none');
-      assert.equal(css.border, 'rgba(0, 0, 0, 0)');
-    }
+    for (const css of tabs) assert.equal(css.shadow, 'none');
+    assert.equal(tabs[0].width, '1px');
+    assert.notEqual(tabs[0].border, 'rgba(0, 0, 0, 0)');
+    assert.equal(tabs[1].border, 'rgba(0, 0, 0, 0)');
     fills.push(tabs.map(css => css.fill));
   }
   assert.notDeepEqual(fills[0], fills[1]);
@@ -136,6 +168,9 @@ async function checkTerminalPanes(first, second, third) {
   await drag(tab(thirdTab), await pointAt(pane(second), .5, .85));
   assert.equal(await activeSession(), third);
   assert.equal((await tabOrder()).length, 1);
+  const paneSerials = () => evaluate(`['${pane(first)}', '${pane(second)}', '${pane(third)}'].map(selector =>
+    document.querySelector(selector + ' .pane-header .tab-serial').innerText.trim())`);
+  assert.deepEqual(await paneSerials(), ['1', '2', '3']);
   const [left, upper, lower] = await Promise.all([first, second, third].map(bounds));
   assert.ok(left.width > 100 && upper.width > 100 && upper.height > 80 && lower.height > 80);
   assert.ok(left.right <= upper.left && Math.abs(upper.left - lower.left) <= 1);
@@ -180,6 +215,7 @@ async function checkTerminalPanes(first, second, third) {
   assert.deepEqual(await Promise.all([first, second, third].map(bounds)), original);
   await drag(header(first), await pointAt(pane(second)));
   assert.deepEqual(await Promise.all([second, first, third].map(bounds)), original);
+  assert.deepEqual(await paneSerials(), ['1', '2', '3'], 'swapping panes preserves each terminal number');
   assert.ok(await hasKeyboard(first), 'dragged terminal receives the keyboard');
   await drag(header(second), await pointAt(header(first)));
   assert.deepEqual(await Promise.all([first, second, third].map(bounds)), original);
@@ -389,6 +425,14 @@ async function run() {
   assert.equal(await evaluate(`document.getElementById(${JSON.stringify('connection-group-' + newGroupId)}).hidden`), true);
   await click('折叠侧边栏');
   await until(() => evaluate(`document.querySelector('#server-sidebar').classList.contains('collapsed')`), 'sidebar folded');
+  assert.equal(await evaluate(`(() => {
+    const bounds = document.querySelector('#server-sidebar').getBoundingClientRect();
+    const actions = document.querySelectorAll('.connection-heading-actions button');
+    return actions.length === 2 && [...actions].every(button => {
+      const box = button.getBoundingClientRect();
+      return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right;
+    });
+  })()`), true, 'both actions fit within the collapsed sidebar');
   await click('管理连接');await until(()=>evaluate(`!document.querySelector('#server-sidebar').classList.contains('collapsed') && Boolean(document.querySelector('.connection-manage-bar'))`),'management expands collapsed sidebar');
   await click('完成连接管理');await click('折叠侧边栏');
   assert.equal(await evaluate(`document.getElementById(${JSON.stringify('connection-group-' + newGroupId)}).hidden`), true, 'collapsing sidebar must retain the group folding state');
@@ -456,6 +500,7 @@ async function run() {
 
   phase = 'native sidebar and tab menus preserve each same-name terminal identity';
   const sourceSession = await activeSession(), duplicateCount = await connectCount();
+  assert.deepEqual(await tabSerials(), [], 'a single terminal needs no number');
   await evaluate(`window.fixtureSourceTab = document.querySelector('.terminal-tab.active'); window.fixtureSourceTab.dataset.fixtureTab = 'source'`);
   await sidebarSettings(); await openAdvanced();
   await evaluate('window.appConnectionsFixture.holdConnect = true');
@@ -477,8 +522,10 @@ async function run() {
   await evaluate(`window.fixtureDuplicateTab = document.querySelector('.terminal-tab.active'); window.fixtureDuplicateTab.dataset.fixtureTab = 'duplicate'`);
   assert.equal(await connectCount(), duplicateCount + 1);
   assert.equal(await evaluate(`document.querySelector('.xterm') === window.fixtureTerminalNode`), true);
-  assert.equal(await evaluate(`window.fixtureSourceTab.children[1].textContent`), '开发工作站');
-  assert.equal(await evaluate(`window.fixtureDuplicateTab.children[1].textContent`), '开发工作站');
+  assert.match(await evaluate(`window.fixtureSourceTab.textContent`), /开发工作站/);
+  assert.match(await evaluate(`window.fixtureDuplicateTab.textContent`), /开发工作站/);
+  assert.deepEqual(await tabSerials(), ['1', '2']);
+  await checkWorkspaceIdentity();
   phase = 'search the scrollback of two same-name terminals and select the inactive result';
   await evaluate(`window.fixtureSearchSource = window.__appConnectionTerminals.find(term => term.element?.isConnected && term.element.closest('[data-terminal-session]')?.dataset.terminalSession === ${JSON.stringify(sourceSession)});
     new Promise(resolve => window.fixtureSearchSource.write('\\r\\n中文定位-跨标签\\r\\n' + 'log\\r\\n'.repeat(100), resolve))`);
@@ -657,6 +704,7 @@ async function run() {
   await mouse('[data-fixture-tab="source"]');
   await context('[data-fixture-tab="duplicate"]'); await menuClick('重新连接此终端');
   await until(async () => ![sourceSession, duplicateSession, ''].includes(await activeSession()), 'clicked duplicate reconnected');
+  assert.deepEqual(await tabSerials(), ['1', '2'], 'reconnecting preserves the original number');
   await context('[data-fixture-tab="duplicate"]');
   assert.equal(await evaluate(`document.querySelector('.tab-colors [aria-label="蓝色"]').getAttribute('aria-checked')`), 'true');
   await menuClick('重置');
@@ -676,6 +724,8 @@ async function run() {
   await mouse('.terminal-tab:not(.active) .tab-close');
   await until(() => evaluate(`document.querySelectorAll('.terminal-tab').length === 1`), 'only duplicate test terminals closed');
   assert.equal(await activeSession(), sourceSession);
+  assert.deepEqual(await tabSerials(), [], 'hide the number after closing the last duplicate');
+  result.checks.tabSerials = true;
   await click('展开侧边栏');
   result.checks.nativeMenusTargetSameNameTerminals = true;
 
@@ -696,6 +746,7 @@ async function run() {
   await until(() => evaluate(`document.querySelectorAll('.terminal-tab').length === 3`), 'second independent home tab');
   await evaluate(`window.fixtureSecondHomeTab = document.querySelector('.terminal-tab.active')`);
   assert.equal(await evaluate(`window.fixtureFirstHomeTab !== window.fixtureSecondHomeTab && [...document.querySelectorAll('.terminal-tab')].filter(tab => tab.textContent.includes('新标签页')).length === 2`), true);
+  assert.deepEqual(await tabSerials(), [], 'independent home tabs do not count as duplicate terminals');
   await shortcut('P'); await until(() => evaluate(`Boolean(document.getElementById('host-address'))`), 'quick-connect shortcut opens settings');
   await click('关闭连接设置'); await noDialog();
   assert.equal(await connectCount(), connectsBeforeHomes);
@@ -804,6 +855,9 @@ async function run() {
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const dockLayout = await evaluate(`(() => { const dock = document.querySelector('.commands-dock').getBoundingClientRect(), terminal = document.querySelector('.terminal-region').getBoundingClientRect(); return { dockWidth: dock.width, terminalWidth: terminal.width, adjacent: terminal.right <= dock.left + 1, withinViewport: dock.right <= innerWidth + 1, overflow: document.documentElement.scrollWidth > innerWidth }; })()`);
   assert.ok(dockLayout.dockWidth >= 270 && dockLayout.dockWidth <= 321, JSON.stringify(dockLayout)); assert.ok(dockLayout.terminalWidth >= 200, JSON.stringify(dockLayout)); assert.equal(dockLayout.adjacent, true); assert.equal(dockLayout.withinViewport, true); assert.equal(dockLayout.overflow, false);
+  const icons = await evaluate(`[...document.querySelectorAll('.command-sidebar-header .icon-button svg')].map(icon =>
+    [icon.getBoundingClientRect().width, Number(icon.getAttribute('width'))])`);
+  assert.ok(icons.length && icons.every(([actual, expected]) => Math.abs(actual - expected) < 0.5), 'command icons retain their width');
   await picture('light-command-dock-small'); await chooseTheme('dark', click, evaluate, until); await picture('dark-command-dock-small');
   window.setSize(1280, 860); await delay(60); await click('收起命令库');
   result.checks.independentTerminalPaletteAndDockLayout = true;
@@ -847,6 +901,13 @@ async function run() {
   const connectsBeforeSave = await connectCount();
   await click('新建标签页'); await evaluate(`window.fixtureSaveOnlyHome = document.querySelector('.terminal-tab.active')`);
   await click('快速连接');
+  for (const height of [660, 860]) {
+    window.setSize(1280, height);
+    await until(() => evaluate(`matchMedia('(max-height: 700px)').matches === ${height <= 700}`), 'quick connect window resized');
+    const edges = await evaluate(`['.modal-header .modal-title', '.quick-connect-type', '.modal-body input'].map(selector =>
+      document.querySelector('.connection-manager-dialog ' + selector).getBoundingClientRect().left)`);
+    assert.ok(Math.max(...edges) - Math.min(...edges) < 0.5, 'align quick connect fields at height ' + height);
+  }
   await fill('#host-address', 'new.example.test');
   await until(() => evaluate(`!!document.getElementById('credential-remember') && !document.getElementById('credential-remember').disabled`), 'new connection ready');
   await openAdvanced();

@@ -571,7 +571,12 @@ export default function App() {
       onBatchDelete={items => { setCatalogError(''); setDeleteTarget({profiles:items}); }}
       onToggle={() => setSidebarCollapsed(value => !value)} onQuickConnect={() => showConnection()}
       toggleShortcut={shortcutLabel(settings.shortcuts.sidebar)} connectShortcut={shortcutLabel(settings.shortcuts.connect)} />
-    <main className="workspace"><header className="titlebar" aria-label="终端标题栏"><span className="workspace-title">{active ? sessionName(active) : '工作空间'}</span>{active && <span className="breadcrumb">{sessionAddress(active)}</span>}<span className="toolbar-spacer" /><span className={`connection-state ${connected ? 'connected' : connecting ? 'connecting' : ''}`}><i />{isPreview ? '浏览器演示 · 无真实连接' : connected ? (active && isLocalSession(active) ? '运行中' : '已连接') : connecting ? '连接中' : active ? (isLocalSession(active) ? '已退出' : '已断开') : '就绪'}</span><span className="toolbar-divider" />
+    <main className="workspace"><header className="titlebar" aria-label="终端标题栏">
+    <div className="workspace-identity">
+      <span className="workspace-title">{active ? sessionName(active) : '工作空间'}</span>
+      {active && <span className="breadcrumb">{sessionAddress(active)}</span>}
+    </div>
+    <span className="toolbar-spacer" /><span className={`connection-state ${connected ? 'connected' : connecting ? 'connecting' : ''}`}><i />{isPreview ? '浏览器演示 · 无真实连接' : connected ? (active && isLocalSession(active) ? '运行中' : '已连接') : connecting ? '连接中' : active ? (isLocalSession(active) ? '已退出' : '已断开') : '就绪'}</span><span className="toolbar-divider" />
       <IconButton title="搜索所有终端" disabled={!sessions.length} onClick={() => { closeTransfers(); setAllSearch(''); }}><Search size={16} /></IconButton>
       <button type="button" className={`icon-button files-toggle${showFiles ? ' active' : ''}${settings.filesToggleIconOnly ? ' icon-only' : ''}`} aria-label={showFiles ? '收起文件管理' : '展开文件管理'} aria-expanded={showFiles} aria-controls="file-manager" title={`${showFiles ? '收起文件管理' : '展开文件管理'} · ${shortcutLabel(settings.shortcuts.files)}`} onClick={toggleFiles}><PanelBottom size={16} strokeWidth={1.7} /><span className="files-toggle-label">{showFiles ? '收起文件管理' : '展开文件管理'}</span></button>
       <button ref={transferButton} type="button" className={`icon-button transfer-launch${transferPanel ? ' active' : ''}`}

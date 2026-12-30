@@ -24,7 +24,7 @@ async function click(label, scope = 'body') {
   await until(() => evaluate(`Boolean(${match})`), label); await evaluate(`${match}.click()`); await delay(40);
 }
 async function fill(selector, text) { await evaluate(`(() => { const value = document.querySelector(${JSON.stringify(selector)}); value.focus(); value.select(); })()`); await window.webContents.insertText(text); await delay(35); }
-async function mouse(selector, button = 'left', modifiers = []) {
+async function hover(selector) {
   await until(() => evaluate(visible(selector)), selector);
   await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'nearest' })`);
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
@@ -32,6 +32,10 @@ async function mouse(selector, button = 'left', modifiers = []) {
   assert.equal(point.visible, true, 'unobstructed native mouse target: ' + selector);
   const inputPoint = nativePoint(point);
   window.webContents.sendInputEvent({ type: 'mouseMove', ...inputPoint });
+  return inputPoint;
+}
+async function mouse(selector, button = 'left', modifiers = []) {
+  const inputPoint = await hover(selector);
   window.webContents.sendInputEvent({ type: 'mouseDown', ...inputPoint, button, clickCount: 1, modifiers });
   window.webContents.sendInputEvent({ type: 'mouseUp', ...inputPoint, button, clickCount: 1, modifiers });
   await delay(50);
@@ -270,6 +274,14 @@ async function run() {
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(row('/home/a/alpha.txt'))}).getBoundingClientRect().y`), before);
   assert.equal(await evaluate(`Boolean(document.querySelector('.file-selection-bar'))`), false);
   result.checks.selectionDoesNotShiftRows = true;
+  const selectedColor = await evaluate(`getComputedStyle(document.querySelector('.file-pane[data-side="remote"] tr.selected')).backgroundColor`);
+  await hover(row('/home/a/created.txt'));
+  await until(() => evaluate(visible(row('/home/a/created.txt') + ':hover')), 'hover an unselected file');
+  const fileColors = await evaluate(`['.selected', ':hover', ':not(.selected):not(:hover)'].map(state =>
+    getComputedStyle(document.querySelector('.file-pane[data-side="remote"] tbody tr' + state)).backgroundColor)`);
+  assert.equal(fileColors[0], selectedColor, 'a selection keeps its color after the pointer moves');
+  assert.equal(new Set(fileColors).size, 3, 'selected, hovered and idle files look distinct');
+  result.checks.distinctFileHover = true;
   await context(row('/home/a/created.txt')); await click('重命名', '.context-menu'); await submitName('renamed.txt');
   const rename = (await mutationCalls('rename')).at(-1).request;
   assert.equal(rename.sessionId, sessionA); assert.equal(rename.path, '/home/a/created.txt'); assert.equal(rename.destination, '/home/a/renamed.txt');
@@ -421,6 +433,18 @@ async function run() {
   assert.equal(await evaluate(visible('#file-manager')), true);
   assert.equal(await evaluate(visible('.transfer-popover[role="dialog"] .transfer-area')), true);
   assert.equal(await oneTransferActive(), true);
+  // An empty inline block sits on its surrounding text's baseline, regardless of the font.
+  const offsets = await evaluate(`[...document.querySelectorAll('.transfer-filters button')].map(button => {
+    const count = button.querySelector('span'), labelMark = document.createElement('i');
+    labelMark.style.display = 'inline-block';
+    const countMark = labelMark.cloneNode();
+    count.before(labelMark); count.append(countMark);
+    const offset = labelMark.getBoundingClientRect().top - countMark.getBoundingClientRect().top;
+    labelMark.remove(); countMark.remove();
+    return offset;
+  })`);
+  assert.ok(offsets.length && offsets.every(offset => Math.abs(offset) < 0.5), 'transfer labels and counts share a baseline');
+  result.checks.transferFilterBaselines = true;
   await click('进行中', '.transfer-area');
   assert.equal(await evaluate(`document.querySelectorAll('.transfer-row').length`), 1);
   assert.equal(await evaluate(visible(transferRow(archiveId))), true);

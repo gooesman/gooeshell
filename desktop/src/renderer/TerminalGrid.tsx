@@ -129,6 +129,7 @@ export function TerminalGrid({ workspace, region, sessions, closed, colors, clos
         }}>
           <i style={{ background: closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }} />
           <span>{sessionName(session)}</span>
+          {workspace.serials.has(id) && <small className="tab-serial">{workspace.serials.get(id)}</small>}
           <button title="移到独立标签页" aria-label="移到独立标签页" onClick={() => detach(id)}><ArrowUpRight size={14} /></button>
           <button title="关闭此终端" aria-label="关闭此终端" onClick={() => close(id)}><X size={14} /></button>
         </div>}

@@ -26,7 +26,7 @@
   color: var(--text);
   -webkit-app-region: no-drag;
 }
-.transfer-header, .transfer-filters, .transfer-filters button, .transfer-clear {
+.transfer-header, .transfer-filters, .transfer-clear {
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -42,6 +42,8 @@
   overflow-x: auto;
 }
 .transfer-filters button {
+  display: block;
+  flex-shrink: 0;
   height: 36px;
   white-space: nowrap;
   border-bottom: 2px solid transparent;
@@ -49,7 +51,7 @@
 }
 .transfer-filters button[aria-pressed=true] { color: var(--text); border-bottom-color: currentColor; }
 .transfer-filters button:hover, .transfer-clear:enabled:hover { color: var(--text); }
-.transfer-filters span { font: 11px var(--mono); }
+.transfer-filters span { margin-inline-start: 7px; font: 11px var(--mono); }
 .transfer-clear { color: var(--text-muted); padding: 7px; }
 .transfer-tools, .transfer-tools label, .transfer-summary {
   display: flex;
@@ -167,6 +169,6 @@
 @container transfers (max-width: 350px) {
   .transfer-clear span { display: none; }
   .transfer-filters { gap: 6px; }
-  .transfer-filters button { gap: 3px; }
+  .transfer-filters span { margin-inline-start: 3px; }
   .transfer-metrics { margin-left: 0; }
 }
