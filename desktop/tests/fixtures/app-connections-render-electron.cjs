@@ -42,7 +42,7 @@ const pointAt = (selector, x = .5, y = .5) => evaluate(`(() => {
   const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
   return { x: Math.round(box.left + box.width * ${x}), y: Math.round(box.top + box.height * ${y}) };
 })()`);
-async function drag(selector, to) {
+async function drag(selector, to, cancel = false) {
   const from = await pointAt(selector);
   window.webContents.sendInputEvent({ type: 'mouseMove', ...from });
   window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...from });
@@ -50,6 +50,10 @@ async function drag(selector, to) {
     const x = Math.round(from.x + fraction * (to.x - from.x)), y = Math.round(from.y + fraction * (to.y - from.y));
     window.webContents.sendInputEvent({ type: 'mouseMove', button: 'left', modifiers: ['leftbuttondown'], x, y });
     await delay(25);
+  }
+  if (cancel) {
+    await until(() => evaluate(`Boolean(document.querySelector('.pane-drop'))`), 'pane drop preview');
+    for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: 'Escape' });
   }
   window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...to });
   await delay(60);
@@ -140,8 +144,38 @@ async function checkTerminalPanes(first, second, third) {
   await evaluate('window.fixturePaneObservers.forEach(observer => observer.dispose())');
   result.checks.paneResizeAndInput = true;
 
-  phase = 'detach one terminal and close another without replacing the original xterm';
+  phase = 'cancel a pane drag and swap differently sized panes by their headers';
   const hasKeyboard = id => evaluate(`document.activeElement === document.querySelector('${pane(id)} .xterm-helper-textarea')`);
+  const header = id => pane(id) + ' .pane-header';
+  const original = await Promise.all([first, second, third].map(bounds));
+  await drag(header(first), await pointAt(pane(second)), true);
+  assert.equal(await evaluate(`Boolean(document.querySelector('.pane-drop'))`), false);
+  assert.deepEqual(await Promise.all([first, second, third].map(bounds)), original);
+  await drag(header(first), await pointAt(pane(second)));
+  assert.deepEqual(await Promise.all([second, first, third].map(bounds)), original);
+  assert.ok(await hasKeyboard(first), 'dragged terminal receives the keyboard');
+  await drag(header(second), await pointAt(header(first)));
+  assert.deepEqual(await Promise.all([first, second, third].map(bounds)), original);
+  result.checks.paneSwapAndCancel = true;
+
+  phase = 'move headers between nested branches and the outer edge of the workspace';
+  await drag(header(third), await pointAt(pane(second), .85));
+  const top = await pointAt('.terminal-region', .25, 0);
+  await drag(header(first), { ...top, y: top.y + 5 });
+  const [wide, bottomLeft, bottomRight] = await Promise.all([first, second, third].map(bounds));
+  assert.ok(wide.bottom <= bottomLeft.top && bottomLeft.top === bottomRight.top);
+  assert.ok(wide.left === bottomLeft.left && wide.right === bottomRight.right && bottomLeft.right <= bottomRight.left);
+  await picture('dark-top-wide-panes');
+  await drag(header(first), await pointAt(pane(second), .15));
+  await drag(header(third), await pointAt(pane(second), .5, .85));
+  const [tall, topRight, lowerRight] = await Promise.all([first, second, third].map(bounds));
+  assert.ok(tall.right <= topRight.left && topRight.left === lowerRight.left);
+  assert.ok(tall.top === topRight.top && tall.bottom === lowerRight.bottom && topRight.bottom <= lowerRight.top);
+  assert.deepEqual(await tabOrder(), [thirdTab]);
+  assert.ok(await hasKeyboard(third), 'moved terminal retains keyboard focus');
+  result.checks.paneDragLayouts = true;
+
+  phase = 'detach one terminal and close another without replacing the original xterm';
   await mouse(pane(third) + ' button[title="移到独立标签页"]');
   assert.equal((await tabOrder()).length, 2);
   assert.ok(await hasKeyboard(third), 'detached pane retains keyboard focus');
@@ -158,16 +192,22 @@ async function checkTerminalPanes(first, second, third) {
   assert.equal(await evaluate(`window.appConnectionsFixture.calls.filter(call => call.method === 'disconnect').at(-1).sessionId`), second);
   result.checks.paneDetachAndClose = true;
 
-  phase = 'merge the remaining terminals from the tab menu, then ungroup';
-  await context('.terminal-tab.active'); await menuClick('合并标签页…');
-  await until(() => evaluate(`document.querySelectorAll('.merge-targets .merge-target').length === 1`), 'one eligible target');
-  await menuClick('上下分屏', '.merge-targets'); await noDialog();
-  assert.equal((await tabOrder()).length, 1);
-  assert.ok((await bounds(third)).bottom <= (await bounds(first)).top);
-  assert.ok(await hasKeyboard(first), 'menu merge restores keyboard focus');
-  await mouse('.terminal-tab button[title="拆分为独立标签页"]');
-  assert.deepEqual(await tabOrder(), [thirdTab, firstTab]);
-  assert.ok(await hasKeyboard(first), 'ungroup restores keyboard focus');
+  phase = 'menu merges keep tab order from either tab, then ungroup';
+  for (const [source, session] of [[thirdTab, third], [firstTab, first]]) {
+    for (const direction of ['左右分屏', '上下分屏']) {
+      assert.deepEqual(await tabOrder(), [firstTab, thirdTab]);
+      await context(tab(source)); await menuClick('合并标签页…');
+      await until(() => evaluate(`document.querySelectorAll('.merge-targets .merge-target').length === 1`), 'one eligible target');
+      await menuClick(direction, '.merge-targets'); await noDialog();
+      assert.deepEqual(await tabOrder(), [source]);
+      const [a, b] = await Promise.all([first, third].map(bounds));
+      assert.ok(direction === '左右分屏' ? a.right <= b.left : a.bottom <= b.top);
+      assert.ok(await hasKeyboard(session), 'menu merge restores keyboard focus');
+      await mouse('.terminal-tab button[title="拆分为独立标签页"]');
+      assert.deepEqual(await tabOrder(), [firstTab, thirdTab]);
+      assert.ok(await hasKeyboard(session), 'ungroup restores keyboard focus');
+    }
+  }
   assert.equal(await activeSession(), first);
   assert.equal(await evaluate(`document.querySelector('${pane(first)} .xterm') === window.fixtureTerminalNode`), true);
   const separate = await workspaceSnapshot();

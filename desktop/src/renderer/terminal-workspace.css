@@ -1,4 +1,4 @@
-.terminal-tab, .pane-divider { touch-action: none; user-select: none; }
+.terminal-tab, .pane-header, .pane-divider { touch-action: none; user-select: none; }
 .terminal-tab .tab-group { display: flex; align-items: center; gap: 4px; color: var(--text-muted); }
 .tab-insertion, .pane-drop {
   position: fixed; z-index: 120; pointer-events: none; border-radius: 8px;
@@ -8,6 +8,7 @@
   display: grid; place-items: center; border: 2px solid var(--connected);
   background: color-mix(in srgb, var(--connected) 17%, transparent);
 }
+.terminal-region > .pane-drop { position: absolute; }
 .pane-drop span {
   font-size: 12px; padding: 6px 12px; color: var(--primary-fg); background: var(--primary-bg);
   border-radius: 6px; box-shadow: var(--floating-shadow);
@@ -18,8 +19,9 @@
 .split-pane > .terminal-instance { flex: 1; }
 .pane-header {
   display: flex; flex: 0 0 28px; align-items: center; gap: 3px; padding: 0 4px 0 12px;
-  background: var(--surface); color: var(--text-muted); font-size: 12px; user-select: none;
+  background: var(--surface); color: var(--text-muted); font-size: 12px; cursor: grab;
 }
+.pane-header:active { cursor: grabbing; }
 .split-pane[data-active=true] .pane-header {
   background: var(--surface-selected); color: var(--text); box-shadow: inset 3px 0 var(--connected);
 }

@@ -2,12 +2,20 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import type { SessionInfo } from '../shared/types';
 import { sessionName, sessionAddress } from '../shared/sessions';
-import { leaves, resizePane, type Pane } from './terminal-layout';
+import { leaves, movePane, resizePane, type Edge, type Pane } from './terminal-layout';
+import { paneAt, sideName, useTerminalDrag } from './terminal-drag';
 import type { Workspace } from './TerminalTabs';
 
 type Box = { left: number; top: number; width: number; height: number };
 type Split = Exclude<Pane, string>;
 const gap = 6;
+
+function outerEdge(area: HTMLElement, x: number, y: number): Edge | undefined {
+  const box = area.getBoundingClientRect();
+  const distances = [x - box.left, box.right - x, y - box.top, box.bottom - y];
+  const nearest = Math.min(...distances);
+  if (nearest >= 0 && nearest <= 8) return (['left', 'right', 'top', 'bottom'] as const)[distances.indexOf(nearest)];
+}
 
 function minimum(pane: Pane, axis: Split['axis']): number {
   if (typeof pane === 'string') return axis === 'x' ? 160 : 90;
@@ -70,8 +78,8 @@ export function TerminalGrid({ workspace, region, sessions, closed, colors, clos
   // Keep xterm instances as keyed siblings. Only their rectangles change when the tree changes.
   const boxes = new Map<string, Box>();
   const dividers: React.ReactNode[] = [];
-  const place = (node: Pane, box: Box) => {
-    if (typeof node === 'string') { boxes.set(node, box); return; }
+  const place = (node: Pane, box: Box, output: Map<string, Box>) => {
+    if (typeof node === 'string') { output.set(node, box); return; }
     const vertical = node.axis === 'x';
     const length = Math.max(1, (vertical ? box.width : box.height) - gap);
     const a = minimum(node.first, node.axis), b = minimum(node.second, node.axis);
@@ -79,14 +87,31 @@ export function TerminalGrid({ workspace, region, sessions, closed, colors, clos
     const limit = (n: number) => Math.round(Math.max(a * scale, Math.min(length - b * scale, n)));
     const position = limit(length * node.ratio);
     const offset = position + gap;
-    dividers.push(<Divider key={leaves(node.second)[0]} node={node} box={box} position={position} limit={limit} setPages={setPages} />);
-    place(node.first, vertical ? { ...box, width: position } : { ...box, height: position });
+    if (output === boxes) dividers.push(<Divider key={leaves(node.second)[0]} node={node} box={box} position={position} limit={limit} setPages={setPages} />);
+    place(node.first, vertical ? { ...box, width: position } : { ...box, height: position }, output);
     place(node.second, vertical ? { ...box, left: box.left + offset, width: length - position }
-      : { ...box, top: box.top + offset, height: length - position });
+      : { ...box, top: box.top + offset, height: length - position }, output);
   };
-  if (split && size.width && size.height) place(page, { ...size, left: 0, top: 0 });
+  const bounds = { ...size, left: 0, top: 0 };
+  if (split && size.width && size.height) place(page, bounds, boxes);
 
-  return <section className="terminal-region" ref={region} inert={inert}>
+  const { begin, drop, cancel, handlers } = useTerminalDrag((source, area, x, y) => {
+    if (!boxes.has(source)) return null;
+    const outer = boxes.size > 2 ? outerEdge(area, x, y) : undefined;
+    const hit = outer ? { target: source, edge: outer, swap: false } : paneAt(x, y);
+    if (!hit || !boxes.has(hit.target) || (!outer && hit.target === source)) return null;
+    const target = hit.target;
+    const edge: Edge | 'center' = hit.swap ? 'center' : hit.edge;
+    // Removing the source can expand its sibling. Preview the final rectangle, not half the old target.
+    const [next] = movePane([page], source, target, edge, !!outer);
+    if (next === page) return null;
+    const preview = new Map<string, Box>();
+    place(next, bounds, preview);
+    return { target, edge, whole: !!outer, box: preview.get(source) };
+  }, (source, hit) => setPages(current => movePane(current, source, hit.target, hit.edge, hit.whole)));
+  useLayoutEffect(cancel, [page, inert, cancel]);
+
+  return <section className="terminal-region" ref={region} inert={inert} {...handlers}>
     {sessions.map(session => {
       const id = session.tabId || session.id;
       const box = boxes.get(id);
@@ -97,9 +122,8 @@ export function TerminalGrid({ workspace, region, sessions, closed, colors, clos
         data-pane-tab={id} data-active={active} data-visible={visible}
         className={'terminal-instance' + (!visible ? ' hidden' : box ? ' split-pane' : '')}
         style={{ background, ...box }} onPointerDownCapture={focus} onFocusCapture={focus}>
-        {box && <div className="pane-header" title={sessionAddress(session)} onMouseDown={e => {
-          if (e.button !== 0 || (e.target as Element).closest('button')) return;
-          e.preventDefault();
+        {box && <div className="pane-header" title={sessionAddress(session) + ' · 拖到其他窗格中央交换位置，拖到边缘分屏'} onPointerDown={e => {
+          if (!begin(e, id)) return;
           e.currentTarget.parentElement?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.focus({ preventScroll: true });
         }}>
           <i style={{ background: closed[session.id] ? 'var(--text-subtle)' : 'var(--connected)' }} />
@@ -111,6 +135,9 @@ export function TerminalGrid({ workspace, region, sessions, closed, colors, clos
       </div>;
     })}
     {dividers}
+    {drop && <div className="pane-drop" style={drop.box}>
+      <span>{drop.edge === 'center' ? '交换位置' : `放在${drop.whole ? '整页' : ''}${sideName[drop.edge]}侧`}</span>
+    </div>}
     {children}
   </section>;
 }

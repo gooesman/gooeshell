@@ -43,19 +43,51 @@ export function movePage(pages: Pane[], source: string, target: string, after: b
   return next;
 }
 
-export function mergePage(pages: Pane[], source: string, target: string, edge: Edge): Pane[] {
-  const from = pageIndex(pages, source), to = pageIndex(pages, target);
-  if (from < 0 || to < 0 || from === to) return pages;
+function splitPane(source: Pane, target: Pane, edge: Edge): Exclude<Pane, string> {
   const before = edge === 'left' || edge === 'top';
-  const split: Pane = {
+  return {
     axis: edge === 'left' || edge === 'right' ? 'x' : 'y',
-    first: before ? pages[from] : target,
-    second: before ? target : pages[from],
+    first: before ? source : target,
+    second: before ? target : source,
     ratio: 0.5,
   };
+}
+
+export function mergePage(pages: Pane[], source: string, target: string, edge: Edge | 'x' | 'y'): Pane[] {
+  const from = pageIndex(pages, source), to = pageIndex(pages, target);
+  if (from < 0 || to < 0 || from === to) return pages;
+  if (edge === 'x') edge = from < to ? 'left' : 'right';
+  if (edge === 'y') edge = from < to ? 'top' : 'bottom';
+  const split = splitPane(pages[from], target, edge);
   const next = pages.slice();
   next[to] = edit(pages[to], node => node === target ? split : node)!;
   next.splice(from, 1);
+  return next;
+}
+
+export function movePane(pages: Pane[], source: string, target: string, edge: Edge | 'center', whole = false): Pane[] {
+  const index = pageIndex(pages, source);
+  const page = pages[index];
+  if (index < 0 || typeof page === 'string' || !leaves(page).includes(target)) return pages;
+  if (source === target && (!whole || edge === 'center')) return pages;
+  const next = pages.slice();
+  if (edge === 'center') {
+    next[index] = edit(page, node => node === source ? target : node === target ? source : node)!;
+    return next;
+  }
+
+  // Collapse the old slot before splitting the destination. Keep an existing divider when reordering its children.
+  let parent: Exclude<Pane, string> | undefined;
+  const remaining = edit(page, node => {
+    if (typeof node !== 'string' && (node.first === source || node.second === source)) parent = node;
+    return node === source ? undefined : node;
+  })!;
+  const split = splitPane(source, whole ? remaining : target, edge);
+  if (parent?.axis === split.axis) {
+    if (parent.first === split.first && parent.second === split.second) return pages;
+    if (parent.first === split.second && parent.second === split.first) split.ratio = parent.ratio;
+  }
+  next[index] = whole ? split : edit(remaining, node => node === target ? split : node)!;
   return next;
 }
 

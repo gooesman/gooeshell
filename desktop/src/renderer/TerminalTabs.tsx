@@ -3,6 +3,7 @@ import { Columns2, Plus, Rows2, Ungroup } from 'lucide-react';
 import { sessionAddress, sessionName } from '../shared/sessions';
 import type { SessionInfo } from '../shared/types';
 import { detachPane, leaves, mergePage, movePage, syncTabs, type Edge, type Pane } from './terminal-layout';
+import { paneAt, sideName, useTerminalDrag } from './terminal-drag';
 import './terminal-workspace.css';
 
 export function useTerminalPages(sessions: SessionInfo[]) {
@@ -25,7 +26,7 @@ export function useTerminalPages(sessions: SessionInfo[]) {
   const heads = useMemo(() => groups.map(ids => ids.includes(activeTabId) ? activeTabId :
     recent.current.find(id => ids.includes(id)) || ids[0]), [groups, activeTabId]);
   const activate = useCallback((id: string) => setActiveId(byTab.get(id)?.id || id), [byTab]);
-  const merge = (source: string, target: string, edge: Edge) => {
+  const merge = (source: string, target: string, edge: Edge | 'x' | 'y') => {
     if (!byTab.has(source) || !byTab.has(target)) return;
     setPages(current => mergePage(current, source, target, edge));
     activate(source);
@@ -57,13 +58,10 @@ function dropAt(bar: HTMLElement, group: string[], terminal: boolean, x: number,
     return { target, after, style: { left: after ? box.right + 1 : box.left - 3, top: box.top, height: box.height } };
   }
   if (!terminal) return null;
-  const pane = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-pane-tab][data-visible="true"]');
-  const target = pane?.dataset.paneTab;
-  if (!pane || !target || group.includes(target)) return null;
-  const { left, top, width, height } = pane.getBoundingClientRect();
-  const dx = (x - left) / width - .5, dy = (y - top) / height - .5;
-  const horizontal = Math.abs(dx) >= Math.abs(dy);
-  const edge = horizontal ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'top' : 'bottom');
+  const pane = paneAt(x, y);
+  if (!pane || group.includes(pane.target)) return null;
+  const { target, edge, box: { left, top, width, height } } = pane;
+  const horizontal = edge === 'left' || edge === 'right';
   return { target, edge, style: {
     left: edge === 'right' ? left + width / 2 : left, top: edge === 'bottom' ? top + height / 2 : top,
     width: horizontal ? width / 2 : width, height: horizontal ? height : height / 2,
@@ -77,52 +75,23 @@ export function TerminalTabs({ workspace, colors, closed, menu, close, create }:
 }) {
   const { heads, groups, byTab, selected, activate, setPages, merge, separate } = workspace;
   const bar = useRef<HTMLDivElement>(null);
-  const start = useRef<{ x: number; y: number; source: string; pointer: number } | null>(null);
-  const dragged = useRef(false);
-  const [drop, setDrop] = useState<Drop | null>(null);
   useLayoutEffect(() => {
     bar.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [selected, workspace.activeTabId]);
-  const cancel = useCallback(() => {
-    start.current = null;
-    setDrop(null);
-  }, []);
-  useLayoutEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && start.current) {
-        event.preventDefault(); event.stopPropagation(); dragged.current = true; cancel();
-      }
-    };
-    window.addEventListener('keydown', escape, true);
-    window.addEventListener('blur', cancel);
-    return () => { window.removeEventListener('keydown', escape, true); window.removeEventListener('blur', cancel); };
-  }, [cancel]);
-  const drag = (event: React.PointerEvent<HTMLDivElement>, finish: boolean) => {
-    const origin = start.current;
-    if (!origin || event.pointerId !== origin.pointer) return;
-    const { clientX: x, clientY: y, currentTarget: strip } = event;
-    const source = origin.source;
+  const { begin, dragged, drop, handlers } = useTerminalDrag<Drop>((source, strip, x, y, finish) => {
     const group = groups.find(ids => ids.includes(source));
-    if (!group || (!dragged.current && Math.hypot(x - origin.x, y - origin.y) < 5)) {
-      if (finish) cancel();
-      return;
-    }
-    dragged.current = true;
+    if (!group) return null;
     const bounds = strip.getBoundingClientRect();
     if (!finish && y >= bounds.top && y <= bounds.bottom) {
       if (x < bounds.left + 24) strip.scrollLeft -= 20;
       if (x > bounds.right - 24) strip.scrollLeft += 20;
     }
-    const hit = dropAt(strip, group, byTab.has(source), x, y);
-    if (!finish) { setDrop(hit); return; }
-    cancel();
-    if (!hit) return;
+    return dropAt(strip, group, byTab.has(source), x, y);
+  }, (source, hit) => {
     if ('edge' in hit) merge(source, hit.target, hit.edge);
     else setPages(current => movePage(current, source, hit.target, hit.after));
-  };
-  return <div className="tabbar" ref={bar} role="tablist" aria-label="终端标签"
-    onPointerMove={e => drag(e, false)} onPointerUp={e => drag(e, true)}
-    onPointerCancel={cancel} onLostPointerCapture={cancel}>
+  });
+  return <div className="tabbar" ref={bar} role="tablist" aria-label="终端标签" {...handlers}>
     {heads.map((id, i) => {
       const group = groups[i], session = byTab.get(id);
       const title = session ? sessionName(session) : '新标签页';
@@ -130,13 +99,7 @@ export function TerminalTabs({ workspace, colors, closed, menu, close, create }:
         data-tab-color={colors[id]} style={{ '--tab-color': colors[id] } as React.CSSProperties}
         data-tab-kind={session ? 'terminal' : 'home'} className={'terminal-tab' + (i === selected ? ' active' : '')}
         title={session ? '拖动排序，拖到其他终端区域可合并分屏' : '拖动排序'}
-        onPointerDown={e => {
-          if (e.button !== 0 || (e.target as Element).closest('button')) return;
-          e.preventDefault();
-          dragged.current = false;
-          start.current = { x: e.clientX, y: e.clientY, source: id, pointer: e.pointerId };
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
+        onPointerDown={e => begin(e, id)}
         onContextMenu={event => menu(event, id, session)}
         onClick={e => { if (!dragged.current || !e.detail) activate(id); }}
         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(id); } }}>
@@ -148,7 +111,7 @@ export function TerminalTabs({ workspace, colors, closed, menu, close, create }:
       </div>;
     })}
     <button type="button" className="icon-button" title="新建标签页" aria-label="新建标签页" onClick={create}><Plus size={15} strokeWidth={1.7} /></button>
-    {drop && ('edge' in drop ? <div className="pane-drop" style={drop.style}><span>放在{{ left: '左', right: '右', top: '上', bottom: '下' }[drop.edge]}侧</span></div> :
+    {drop && ('edge' in drop ? <div className="pane-drop" style={drop.style}><span>放在{sideName[drop.edge]}侧</span></div> :
       <div className="tab-insertion" style={drop.style} />)}
   </div>;
 }
@@ -156,15 +119,15 @@ export function TerminalTabs({ workspace, colors, closed, menu, close, create }:
 export function MergeTargets({ workspace, source, close }: { workspace: Workspace; source: string; close: () => void }) {
   const { groups, byTab, merge } = workspace;
   return <div className="merge-targets">
-    <p>选择目标终端，将当前标签页放在它的右侧或下方。</p>
+    <p>按标签栏顺序合并，靠前的标签放在左侧或上方。</p>
     {groups.map((ids, index) => !ids.includes(source) && ids.map((target, i) => {
       const session = byTab.get(target);
       if (!session) return null;
-      const place = (edge: Edge) => { merge(source, target, edge); close(); };
+      const place = (axis: 'x' | 'y') => { merge(source, target, axis); close(); };
       return <div key={target} className="merge-target">
         <div><strong>{index + 1}{ids.length > 1 && '.' + (i + 1)} · {sessionName(session)}</strong><span>{sessionAddress(session)}</span></div>
-        <button className="button small secondary" onClick={() => place('right')}><Columns2 size={14} />左右分屏</button>
-        <button className="button small secondary" onClick={() => place('bottom')}><Rows2 size={14} />上下分屏</button>
+        <button className="button small secondary" onClick={() => place('x')}><Columns2 size={14} />左右分屏</button>
+        <button className="button small secondary" onClick={() => place('y')}><Rows2 size={14} />上下分屏</button>
       </div>;
     }))}
   </div>;
